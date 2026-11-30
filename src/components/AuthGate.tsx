@@ -35,14 +35,23 @@ export const AuthGate: React.FC<AuthGateProps> = ({ mode, source, onAuthenticate
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ passcode: passcode.trim() }),
       });
-      const data = (await res.json()) as { token?: string; message?: string };
+      const rawText = await res.text();
+      let data: { token?: string; message?: string } = {};
+      try {
+        data = JSON.parse(rawText) as { token?: string; message?: string };
+      } catch {
+        setError(
+          `O servidor respondeu com formato inválido (HTTP ${res.status}). Verifique se as rotas /api estão ativas.`
+        );
+        return;
+      }
       if (!res.ok || !data.token) {
-        setError(data.message || 'Falha na verificação da senha.');
+        setError(data.message || `Falha na verificação da senha (HTTP ${res.status}).`);
         return;
       }
       onAuthenticated(data.token);
     } catch {
-      setError('Erro de conexão com o servidor do gateway.');
+      setError('Não foi possível alcançar o servidor do gateway. Verifique sua conexão ou o deploy da API.');
     } finally {
       setLoading(false);
     }

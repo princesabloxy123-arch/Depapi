@@ -108,9 +108,21 @@ export default function App() {
 
     let cancelled = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+    let wsFailures = 0;
+
+    const startHttpFallbackPolling = () => {
+      if (pollTimer || cancelled) return;
+      pollTimer = setInterval(() => {
+        if (!cancelled) void fetchDashboard();
+      }, 4000);
+    };
 
     const connectWs = () => {
-      if (cancelled) return;
+      if (cancelled || wsFailures >= 2) {
+        startHttpFallbackPolling();
+        return;
+      }
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = new WebSocket(
         `${proto}//${window.location.host}/ws?role=admin&token=${encodeURIComponent(adminToken)}`
@@ -118,6 +130,7 @@ export default function App() {
       wsRef.current = ws;
 
       ws.onopen = () => {
+        wsFailures = 0;
         if (!cancelled) setWsConnected(true);
       };
 
@@ -142,10 +155,19 @@ export default function App() {
         }
       };
 
+      ws.onerror = () => {
+        wsFailures += 1;
+      };
+
       ws.onclose = () => {
         if (!cancelled) {
           setWsConnected(false);
-          reconnectTimer = setTimeout(connectWs, 2500);
+          wsFailures += 1;
+          if (wsFailures >= 2) {
+            startHttpFallbackPolling();
+          } else {
+            reconnectTimer = setTimeout(connectWs, 2500);
+          }
         }
       };
     };
@@ -155,6 +177,7 @@ export default function App() {
     return () => {
       cancelled = true;
       if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (pollTimer) clearInterval(pollTimer);
       if (wsRef.current) {
         wsRef.current.close();
         wsRef.current = null;

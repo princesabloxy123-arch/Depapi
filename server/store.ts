@@ -29,7 +29,10 @@ export interface PersistentStoreData {
   };
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DATA_DIR =
+  process.env.VERCEL === '1'
+    ? path.resolve('/tmp', 'hismiler-data')
+    : path.resolve(process.cwd(), 'data');
 const STORE_PATH = path.join(DATA_DIR, 'gateway-store.json');
 
 function createDefaultProviders(): FreeAiProvider[] {
