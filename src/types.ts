@@ -1,9 +1,13 @@
 export type ApiKeyFunction =
   | 'omni_all'
+  | 'universal_realtime'
   | 'audio_chat'
+  | 'audio_speaker'
+  | 'audio_tts_1000'
   | 'real_search'
   | 'google_gps'
-  | 'audio_tts_1000';
+  | 'photo_vision'
+  | 'video_ai';
 
 export type ApiKeyStatus = 'active' | 'paused' | 'revoked';
 
@@ -24,11 +28,15 @@ export interface ApiKeyRecord {
 }
 
 export type ProviderCategory =
+  | 'universal_realtime'
   | 'text_chat'
   | 'audio_tts'
+  | 'audio_speaker'
   | 'audio_transcribe'
   | 'real_search'
-  | 'google_gps';
+  | 'google_gps'
+  | 'photo_vision'
+  | 'video_ai';
 
 export type ProviderStatus = 'online' | 'quota_blocked' | 'standby' | 'degraded';
 
@@ -149,10 +157,13 @@ export interface AdminDashboardState {
   fixedEndpoints: {
     baseUrl: string;
     unifiedGateway: string;
+    universalRealtime: string;
     audioSynthesize: string;
     audioTranscribe: string;
     realSearch: string;
     googleGps: string;
+    photoAi: string;
+    videoAi: string;
     audioStructuresCatalog: string;
     ping: string;
     wsEndpoint: string;

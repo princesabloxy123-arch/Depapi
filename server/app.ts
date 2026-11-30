@@ -5,8 +5,11 @@ import {
   executeAudioSynthesis,
   executeAudioTranscription,
   executeGoogleGps,
+  executePhotoAi,
   executeRealSearch,
   executeUnifiedChat,
+  executeUniversalRealtimeSearch,
+  executeVideoAi,
   getCacheSize,
   runLiveDiagnosticProbes,
 } from './ai-router.ts';
@@ -35,6 +38,18 @@ export interface GatewayAppHooks {
 
 const DEFAULT_PORT = 3000;
 const keyRateTracker = new Map<string, { windowStart: number; count: number }>();
+
+const ALLOWED_FUNCTIONS: ApiKeyFunction[] = [
+  'omni_all',
+  'universal_realtime',
+  'audio_chat',
+  'audio_speaker',
+  'audio_tts_1000',
+  'real_search',
+  'google_gps',
+  'photo_vision',
+  'video_ai',
+];
 
 function checkRateLimit(apiKey: ApiKeyRecord): boolean {
   const now = Date.now();
@@ -110,10 +125,13 @@ export function buildDashboardState(req?: Request, hooks?: GatewayAppHooks): Adm
     fixedEndpoints: {
       baseUrl,
       unifiedGateway: `${baseUrl}/api/v1/gateway`,
+      universalRealtime: `${baseUrl}/api/v1/universal`,
       audioSynthesize: `${baseUrl}/api/v1/audio/synthesize`,
       audioTranscribe: `${baseUrl}/api/v1/audio/transcribe`,
       realSearch: `${baseUrl}/api/v1/search`,
       googleGps: `${baseUrl}/api/v1/gps`,
+      photoAi: `${baseUrl}/api/v1/photo`,
+      videoAi: `${baseUrl}/api/v1/video`,
       audioStructuresCatalog: `${baseUrl}/api/v1/structures/audio`,
       ping: `${baseUrl}/api/v1/ping`,
       wsEndpoint: `${wsProto}${hostPart}/ws`,
@@ -202,7 +220,9 @@ function authenticateGatewayRequest(
   }
 
   const hasPermission =
-    apiKey.functions.includes('omni_all') || apiKey.functions.includes(requiredFunction);
+    apiKey.functions.includes('omni_all') ||
+    apiKey.functions.includes('universal_realtime') ||
+    apiKey.functions.includes(requiredFunction);
   if (!hasPermission) {
     res.status(403).json({
       error: 'FUNCTION_NOT_ALLOWED',
@@ -229,7 +249,7 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
   };
 
   app.set('trust proxy', true);
-  app.use(express.json({ limit: '15mb' }));
+  app.use(express.json({ limit: '20mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, uptime: Math.round(process.uptime()) });
@@ -326,14 +346,10 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
     const targetProject = typeof req.body?.targetProject === 'string' ? req.body.targetProject.trim() : '';
     const targetSiteUrl = typeof req.body?.targetSiteUrl === 'string' ? req.body.targetSiteUrl.trim() : '';
     const rateLimitPerMin = Number(req.body?.rateLimitPerMin) || 120;
-    const rawFns: unknown[] = Array.isArray(req.body?.functions) ? req.body.functions : ['omni_all'];
-    const allowedSet = new Set<ApiKeyFunction>([
-      'omni_all',
-      'audio_chat',
-      'real_search',
-      'google_gps',
-      'audio_tts_1000',
-    ]);
+    const rawFns: unknown[] = Array.isArray(req.body?.functions)
+      ? req.body.functions
+      : ['omni_all', 'universal_realtime'];
+    const allowedSet = new Set<ApiKeyFunction>(ALLOWED_FUNCTIONS);
     const functions = rawFns.filter(
       (f): f is ApiKeyFunction => typeof f === 'string' && allowedSet.has(f as ApiKeyFunction)
     );
@@ -345,7 +361,7 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
 
     const created = gatewayStore.createApiKey({
       name,
-      functions: functions.length > 0 ? functions : ['omni_all'],
+      functions: functions.length > 0 ? functions : ['omni_all', 'universal_realtime'],
       targetProject,
       targetSiteUrl,
       rateLimitPerMin,
@@ -569,15 +585,23 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
   });
 
   app.post('/api/v1/gateway', async (req, res) => {
-    const mode = typeof req.body?.mode === 'string' ? req.body.mode : 'chat';
+    const mode = typeof req.body?.mode === 'string' ? req.body.mode : 'universal';
     const requiredFn: ApiKeyFunction =
       mode === 'search'
         ? 'real_search'
         : mode === 'gps'
           ? 'google_gps'
-          : mode === 'audio_chat'
-            ? 'audio_chat'
-            : 'omni_all';
+          : mode === 'photo'
+            ? 'photo_vision'
+            : mode === 'video'
+              ? 'video_ai'
+              : mode === 'audio_speaker'
+                ? 'audio_speaker'
+                : mode === 'audio_chat'
+                  ? 'audio_chat'
+                  : mode === 'universal'
+                    ? 'universal_realtime'
+                    : 'omni_all';
 
     const apiKey = authenticateGatewayRequest(req, res, requiredFn);
     if (!apiKey) return;
@@ -591,7 +615,18 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
 
     try {
       let result;
-      if (mode === 'search') {
+      if (mode === 'universal') {
+        result = await executeUniversalRealtimeSearch({
+          query: prompt,
+          latitude: typeof req.body?.latitude === 'number' ? req.body.latitude : undefined,
+          longitude: typeof req.body?.longitude === 'number' ? req.body.longitude : undefined,
+          imageBase64: typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64 : undefined,
+          mimeType: typeof req.body?.mimeType === 'string' ? req.body.mimeType : undefined,
+          includeAudioResponse: Boolean(req.body?.includeAudio),
+          speakerBoost: Boolean(req.body?.speakerBoost),
+          structureId: typeof req.body?.structureId === 'string' ? req.body.structureId : undefined,
+        });
+      } else if (mode === 'search') {
         result = await executeRealSearch({
           query: prompt,
           includeAudioResponse: Boolean(req.body?.includeAudio),
@@ -605,15 +640,48 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
           includeAudioResponse: Boolean(req.body?.includeAudio),
           structureId: typeof req.body?.structureId === 'string' ? req.body.structureId : undefined,
         });
+      } else if (mode === 'photo') {
+        result = await executePhotoAi({
+          prompt,
+          imageBase64: typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64 : undefined,
+          mimeType: typeof req.body?.mimeType === 'string' ? req.body.mimeType : undefined,
+          includeAudioResponse: Boolean(req.body?.includeAudio),
+          structureId: typeof req.body?.structureId === 'string' ? req.body.structureId : undefined,
+        });
+      } else if (mode === 'video') {
+        result = await executeVideoAi({
+          prompt,
+          includeAudioResponse: Boolean(req.body?.includeAudio),
+          structureId: typeof req.body?.structureId === 'string' ? req.body.structureId : undefined,
+        });
       } else {
         result = await executeUnifiedChat({
           prompt,
           systemInstruction:
             typeof req.body?.systemInstruction === 'string' ? req.body.systemInstruction : undefined,
           structureId: typeof req.body?.structureId === 'string' ? req.body.structureId : undefined,
-          includeAudioResponse: mode === 'audio_chat' || Boolean(req.body?.includeAudio),
+          includeAudioResponse:
+            mode === 'audio_chat' || mode === 'audio_speaker' || Boolean(req.body?.includeAudio),
+          speakerBoost: mode === 'audio_speaker' || Boolean(req.body?.speakerBoost),
         });
       }
+
+      const capLabel =
+        mode === 'universal'
+          ? 'Busca Universal Tempo Real'
+          : mode === 'search'
+            ? 'Pesquisa Real'
+            : mode === 'gps'
+              ? 'GPS Padrão Google'
+              : mode === 'photo'
+                ? 'Foto & Visão IA'
+                : mode === 'video'
+                  ? 'Vídeo IA'
+                  : mode === 'audio_speaker'
+                    ? 'Áudio Alto-Falante'
+                    : mode === 'audio_chat'
+                      ? 'Conversa em Áudio'
+                      : 'Texto Unificado IA';
 
       const recorded = gatewayStore.recordConnectionActivity({
         apiKey,
@@ -622,14 +690,7 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
         userId: ctx.userId,
         displayName: ctx.displayName,
         endpoint: '/api/v1/gateway',
-        capability:
-          mode === 'search'
-            ? 'Pesquisa Real'
-            : mode === 'gps'
-              ? 'GPS Padrão Google'
-              : mode === 'audio_chat'
-                ? 'Conversa em Áudio'
-                : 'Chat Unificado IA',
+        capability: capLabel,
         providerUsed: result.providerUsed,
         failoverTriggered: result.failoverTriggered,
         cacheHit: result.cacheHit,
@@ -671,6 +732,155 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
     }
   });
 
+  app.post('/api/v1/universal', async (req, res) => {
+    const apiKey = authenticateGatewayRequest(req, res, 'universal_realtime');
+    if (!apiKey) return;
+
+    const ctx = extractCallerContext(req, apiKey);
+    const query =
+      (typeof req.body?.query === 'string' && req.body.query.trim()) ||
+      (typeof req.body?.prompt === 'string' && req.body.prompt.trim()) ||
+      '';
+    if (!query) {
+      res.status(400).json({ error: 'QUERY_REQUIRED', message: 'Envie "query" ou "prompt".' });
+      return;
+    }
+
+    try {
+      const result = await executeUniversalRealtimeSearch({
+        query,
+        latitude: typeof req.body?.latitude === 'number' ? req.body.latitude : undefined,
+        longitude: typeof req.body?.longitude === 'number' ? req.body.longitude : undefined,
+        imageBase64: typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64 : undefined,
+        mimeType: typeof req.body?.mimeType === 'string' ? req.body.mimeType : undefined,
+        includeAudioResponse: req.body?.includeAudio !== false,
+        speakerBoost: Boolean(req.body?.speakerBoost),
+        structureId: typeof req.body?.structureId === 'string' ? req.body.structureId : undefined,
+      });
+
+      const recorded = gatewayStore.recordConnectionActivity({
+        apiKey,
+        projectName: ctx.projectName,
+        siteUrl: ctx.siteUrl,
+        userId: ctx.userId,
+        displayName: ctx.displayName,
+        endpoint: '/api/v1/universal',
+        capability: 'Busca Universal (Tudo)',
+        providerUsed: result.providerUsed,
+        failoverTriggered: result.failoverTriggered,
+        cacheHit: result.cacheHit,
+        latencyMs: result.latencyMs,
+        statusCode: 200,
+        message: `${result.enginesQueried?.length ?? 1} motores paralelos consultados`,
+      });
+      broadcast({
+        type: 'telemetry:event',
+        payload: { ...recorded, dashboard: buildDashboardState(req, hooks) },
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: 'UNIVERSAL_ERROR',
+        message: err instanceof Error ? err.message : 'Erro na busca universal.',
+      });
+    }
+  });
+
+  app.post('/api/v1/photo', async (req, res) => {
+    const apiKey = authenticateGatewayRequest(req, res, 'photo_vision');
+    if (!apiKey) return;
+
+    const ctx = extractCallerContext(req, apiKey);
+    const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
+    if (!prompt) {
+      res.status(400).json({ error: 'PROMPT_REQUIRED', message: 'O campo "prompt" é obrigatório.' });
+      return;
+    }
+
+    try {
+      const result = await executePhotoAi({
+        prompt,
+        imageBase64: typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64 : undefined,
+        mimeType: typeof req.body?.mimeType === 'string' ? req.body.mimeType : undefined,
+        includeAudioResponse: Boolean(req.body?.includeAudio),
+        structureId: typeof req.body?.structureId === 'string' ? req.body.structureId : undefined,
+      });
+      const recorded = gatewayStore.recordConnectionActivity({
+        apiKey,
+        projectName: ctx.projectName,
+        siteUrl: ctx.siteUrl,
+        userId: ctx.userId,
+        displayName: ctx.displayName,
+        endpoint: '/api/v1/photo',
+        capability: 'Foto & Visão IA',
+        providerUsed: result.providerUsed,
+        failoverTriggered: result.failoverTriggered,
+        cacheHit: result.cacheHit,
+        latencyMs: result.latencyMs,
+        statusCode: 200,
+        message: `${result.photos?.length ?? 0} imagens retornadas`,
+      });
+      broadcast({
+        type: 'telemetry:event',
+        payload: { ...recorded, dashboard: buildDashboardState(req, hooks) },
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: 'PHOTO_ERROR',
+        message: err instanceof Error ? err.message : 'Erro no serviço de foto.',
+      });
+    }
+  });
+
+  app.post('/api/v1/video', async (req, res) => {
+    const apiKey = authenticateGatewayRequest(req, res, 'video_ai');
+    if (!apiKey) return;
+
+    const ctx = extractCallerContext(req, apiKey);
+    const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
+    if (!prompt) {
+      res.status(400).json({ error: 'PROMPT_REQUIRED', message: 'O campo "prompt" é obrigatório.' });
+      return;
+    }
+
+    try {
+      const result = await executeVideoAi({
+        prompt,
+        includeAudioResponse: Boolean(req.body?.includeAudio),
+        structureId: typeof req.body?.structureId === 'string' ? req.body.structureId : undefined,
+      });
+      const recorded = gatewayStore.recordConnectionActivity({
+        apiKey,
+        projectName: ctx.projectName,
+        siteUrl: ctx.siteUrl,
+        userId: ctx.userId,
+        displayName: ctx.displayName,
+        endpoint: '/api/v1/video',
+        capability: 'Vídeo IA',
+        providerUsed: result.providerUsed,
+        failoverTriggered: result.failoverTriggered,
+        cacheHit: result.cacheHit,
+        latencyMs: result.latencyMs,
+        statusCode: 200,
+        message: `${result.videos?.length ?? 0} vídeos encontrados`,
+      });
+      broadcast({
+        type: 'telemetry:event',
+        payload: { ...recorded, dashboard: buildDashboardState(req, hooks) },
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: 'VIDEO_ERROR',
+        message: err instanceof Error ? err.message : 'Erro no serviço de vídeo.',
+      });
+    }
+  });
+
   app.post('/api/v1/audio/synthesize', async (req, res) => {
     const apiKey = authenticateGatewayRequest(req, res, 'audio_tts_1000');
     if (!apiKey) return;
@@ -686,7 +896,11 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
     }
 
     try {
-      const result = await executeAudioSynthesis({ text, structureId });
+      const result = await executeAudioSynthesis({
+        text,
+        structureId,
+        speakerBoost: Boolean(req.body?.speakerBoost),
+      });
       const recorded = gatewayStore.recordConnectionActivity({
         apiKey,
         projectName: ctx.projectName,

@@ -21,18 +21,34 @@ interface StructuresResponse {
   };
 }
 
-export function playAudioOrFallback(payload: {
-  audioBase64?: string | null;
-  audioFallbackMode?: string;
-  audioFallbackSpec?: {
-    text: string;
-    lang: string;
-    pitch: number;
-    rate: number;
-  };
-}): void {
+export function playAudioOrFallback(
+  payload: {
+    audioBase64?: string | null;
+    audioFallbackMode?: string;
+    audioFallbackSpec?: {
+      text: string;
+      lang: string;
+      pitch: number;
+      rate: number;
+      speakerBoostRecommended?: boolean;
+    };
+  },
+  speakerBoost = false
+): void {
   if (payload.audioBase64) {
     const audio = new Audio(`data:audio/wav;base64,${payload.audioBase64}`);
+    if (speakerBoost && typeof window !== 'undefined' && 'AudioContext' in window) {
+      try {
+        const ctx = new AudioContext();
+        const src = ctx.createMediaElementSource(audio);
+        const gain = ctx.createGain();
+        gain.gain.value = 1.65;
+        src.connect(gain);
+        gain.connect(ctx.destination);
+      } catch {
+        // Fallback to standard playback if AudioContext routing is blocked
+      }
+    }
     void audio.play();
     return;
   }
@@ -46,6 +62,7 @@ export function playAudioOrFallback(payload: {
     utter.lang = payload.audioFallbackSpec.lang || 'pt-BR';
     utter.pitch = payload.audioFallbackSpec.pitch || 1;
     utter.rate = payload.audioFallbackSpec.rate || 1;
+    utter.volume = 1;
     window.speechSynthesis.speak(utter);
   }
 }

@@ -10,9 +10,14 @@ interface ApiGeneratorPanelProps {
 
 const FUNCTION_OPTIONS: Array<{ id: ApiKeyFunction; label: string; desc: string }> = [
   {
+    id: 'universal_realtime',
+    label: 'Busca Universal em Tempo Real (Padrão em Todas)',
+    desc: 'Busca por tudo simultaneamente: texto, web, foto, vídeo, GPS e voz no alto-falante.',
+  },
+  {
     id: 'omni_all',
     label: 'Acesso Completo à Malha (Todas as IAs)',
-    desc: 'Libera Gemini Hydrogen, backup sem cota, áudio, pesquisa real e GPS.',
+    desc: 'Libera Gemini Hydrogen e todos os 22+ motores de backup gratuitos sem cota.',
   },
   {
     id: 'audio_chat',
@@ -20,19 +25,34 @@ const FUNCTION_OPTIONS: Array<{ id: ApiKeyFunction; label: string; desc: string 
     desc: 'Conversação bidirecional em áudio com Gemini 3.5 Transcribe + TTS.',
   },
   {
+    id: 'audio_speaker',
+    label: 'Alto-Falante Neural & Saída Amplificada',
+    desc: 'Voz neural com reforço de ganho para alto-falantes e fallback WebSpeech.',
+  },
+  {
     id: 'audio_tts_1000',
     label: '1.080+ Estruturas de Voz & Áudio',
-    desc: 'Síntese neural parametrizada com fallback WebSpeech ilimitado.',
+    desc: 'Síntese neural parametrizada com 1.080 vozes, estilos e idiomas.',
   },
   {
     id: 'real_search',
-    label: 'Pesquisa Real Web (Search Grounding)',
-    desc: 'Busca ao vivo via Google Search Grounding + DuckDuckGo/Wikipedia.',
+    label: 'Pesquisa Real Web (Search + Clima)',
+    desc: 'Busca ao vivo via Google Search Grounding + DuckDuckGo/Wikipedia/Open-Meteo.',
   },
   {
     id: 'google_gps',
-    label: 'GPS Padrão Google & Lugares',
-    desc: 'Localização e rotas com Google Maps Grounding + OpenStreetMap.',
+    label: 'GPS Padrão Google, Lugares & Rotas',
+    desc: 'Localização e rotas com Google Maps Grounding + Nominatim + OSRM.',
+  },
+  {
+    id: 'photo_vision',
+    label: 'Foto & Visão IA (Análise + Busca + Geração)',
+    desc: 'Análise multimodal de fotos + Wikimedia Fotos Reais + Pollinations Flux.',
+  },
+  {
+    id: 'video_ai',
+    label: 'Vídeo IA (Vídeos Abertos + Roteiro)',
+    desc: 'Busca clipes MP4/WebM reais no Archive.org/Wikimedia + análise Gemini Hydrogen.',
   },
 ];
 
@@ -45,7 +65,10 @@ export const ApiGeneratorPanel: React.FC<ApiGeneratorPanelProps> = ({
   const [targetProject, setTargetProject] = useState('');
   const [targetSiteUrl, setTargetSiteUrl] = useState('');
   const [rateLimit, setRateLimit] = useState(120);
-  const [selectedFns, setSelectedFns] = useState<ApiKeyFunction[]>(['omni_all']);
+  const [selectedFns, setSelectedFns] = useState<ApiKeyFunction[]>([
+    'universal_realtime',
+    'omni_all',
+  ]);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -91,7 +114,8 @@ export const ApiGeneratorPanel: React.FC<ApiGeneratorPanelProps> = ({
           targetProject: targetProject.trim() || name.trim(),
           targetSiteUrl: targetSiteUrl.trim() || 'https://meu-site.com.br',
           rateLimitPerMin: rateLimit,
-          functions: selectedFns.length > 0 ? selectedFns : ['omni_all'],
+          functions:
+            selectedFns.length > 0 ? selectedFns : ['universal_realtime', 'omni_all'],
         }),
       });
       const data = (await res.json()) as { key?: ApiKeyRecord; message?: string };
@@ -142,16 +166,17 @@ export const ApiGeneratorPanel: React.FC<ApiGeneratorPanelProps> = ({
     const site = activeSnippetKey?.targetSiteUrl || 'https://meu-site.com.br';
 
     if (snippetLang === 'curl') {
-      return `curl -X POST "${dashboard.fixedEndpoints.unifiedGateway}" \\
+      return `curl -X POST "${dashboard.fixedEndpoints.universalRealtime}" \\
   -H "Content-Type: application/json" \\
   -H "x-api-key: ${keyVal}" \\
   -H "x-project-name: ${proj}" \\
   -H "x-site-url: ${site}" \\
   -H "x-user-id: usuario-01" \\
   -d '{
-    "mode": "audio_chat",
+    "query": "Praia de Copacabana Rio de Janeiro",
     "structureId": "AUD-0001",
-    "prompt": "Faça uma pesquisa rápida sobre energia solar e responda em áudio."
+    "includeAudio": true,
+    "speakerBoost": true
   }'`;
     }
 
@@ -170,7 +195,7 @@ ws.onmessage = (event) => {
 };`;
     }
 
-    return `// Integração padrão para qualquer site, app React, Next.js ou Node.js
+    return `// Busca Universal em Tempo Real (Texto + Foto + GPS + Vídeo + Alto-Falante)
 const resposta = await fetch("${dashboard.fixedEndpoints.unifiedGateway}", {
   method: "POST",
   headers: {
@@ -181,15 +206,16 @@ const resposta = await fetch("${dashboard.fixedEndpoints.unifiedGateway}", {
     "x-user-id": "usuario-conectado-1"
   },
   body: JSON.stringify({
-    mode: "audio_chat", // opções: "chat", "audio_chat", "search", "gps"
-    structureId: "AUD-0001", // qualquer uma das 1.080 estruturas de áudio
+    mode: "universal", // ou "audio_speaker", "photo", "video", "gps", "search"
+    structureId: "AUD-0001",
     includeAudio: true,
-    prompt: "Olá! Onde fica o aeroporto mais próximo e qual a previsão de hoje?"
+    speakerBoost: true,
+    prompt: "Cataratas do Iguaçu rotas, fotos, vídeos e previsão"
   })
 });
 
 const dados = await resposta.json();
-// Reproduz áudio WAV retornado pelo Gemini ou aciona fallback WebSpeech automaticamente
+// dados traz: text, photos[], videos[], gpsLocations[], searchSources[], audioBase64
 if (dados.audioBase64) {
   new Audio("data:audio/wav;base64," + dados.audioBase64).play();
 }`;
@@ -202,12 +228,11 @@ if (dados.audioBase64) {
         <div className="flex flex-wrap items-start justify-between gap-4 mb-5">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              API Padrão Fixa da Plataforma (Gateway Central)
+              API Padrão Fixa da Plataforma (Gateway Central Universal)
             </h2>
             <p className="text-xs text-slate-500 mt-1 max-w-2xl">
-              Estes são os endereços fixos que seus aplicativos e sites externos devem chamar. Eles
-              estão ligados à nossa malha unificada de IAs grátis, nunca direto a uma cota única do
-              Gemini.
+              Todas as chaves já geradas e as novas possuem Busca Universal em Tempo Real ligada à
+              malha gratuita (Foto, GPS, Vídeo, Áudio/Alto-Falante e Texto).
             </p>
           </div>
           {fixedKey && (
@@ -230,12 +255,42 @@ if (dados.audioBase64) {
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
           {[
-            { label: 'Gateway Unificado (Chat / Áudio / Busca / GPS)', url: dashboard.fixedEndpoints.unifiedGateway },
-            { label: 'Síntese de Áudio (1.080+ Estruturas)', url: dashboard.fixedEndpoints.audioSynthesize },
-            { label: 'Pesquisa Real Web (Search Grounding)', url: dashboard.fixedEndpoints.realSearch },
-            { label: 'GPS Padrão Google & Locais', url: dashboard.fixedEndpoints.googleGps },
-            { label: 'Transcrição de Voz (Áudio -> Texto)', url: dashboard.fixedEndpoints.audioTranscribe },
-            { label: 'Presença Tempo Real (WebSocket)', url: dashboard.fixedEndpoints.wsEndpoint },
+            {
+              label: 'Busca Universal Tempo Real (Tudo Junto)',
+              url: dashboard.fixedEndpoints.universalRealtime,
+            },
+            {
+              label: 'Gateway Unificado (Todos os Modos)',
+              url: dashboard.fixedEndpoints.unifiedGateway,
+            },
+            {
+              label: 'Síntese de Áudio & Alto-Falante (1.080 Vozes)',
+              url: dashboard.fixedEndpoints.audioSynthesize,
+            },
+            {
+              label: 'Foto & Visão IA (Análise + Geração + Busca)',
+              url: dashboard.fixedEndpoints.photoAi,
+            },
+            {
+              label: 'Vídeo IA (Vídeos Reais + Roteiro)',
+              url: dashboard.fixedEndpoints.videoAi,
+            },
+            {
+              label: 'GPS Padrão Google & Rotas',
+              url: dashboard.fixedEndpoints.googleGps,
+            },
+            {
+              label: 'Pesquisa Real Web (Search Grounding)',
+              url: dashboard.fixedEndpoints.realSearch,
+            },
+            {
+              label: 'Transcrição de Voz (Áudio -> Texto)',
+              url: dashboard.fixedEndpoints.audioTranscribe,
+            },
+            {
+              label: 'Presença Tempo Real (WebSocket)',
+              url: dashboard.fixedEndpoints.wsEndpoint,
+            },
           ].map((ep) => (
             <div
               key={ep.label}
@@ -275,8 +330,8 @@ if (dados.audioBase64) {
             </h2>
           </div>
           <p className="text-xs text-slate-500">
-            Crie chaves dedicadas escolhendo exatamente quais inteligências artificiais o projeto
-            externo poderá acionar.
+            Todas as chaves já nascem com a Busca Universal em Tempo Real e você pode habilitar
+            motores específicos abaixo.
           </p>
 
           <div>
@@ -287,7 +342,7 @@ if (dados.audioBase64) {
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="Ex: App Delivery GPS + Voz"
+              placeholder="Ex: App Delivery GPS + Voz + Foto"
               className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>
@@ -321,9 +376,9 @@ if (dados.audioBase64) {
 
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-2">
-              Funções na Estrutura de Inteligências Artificiais
+              Motores da Estrutura de Inteligências Artificiais
             </label>
-            <div className="space-y-2">
+            <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
               {FUNCTION_OPTIONS.map((fn) => {
                 const checked = selectedFns.includes(fn.id);
                 return (
@@ -440,7 +495,7 @@ if (dados.audioBase64) {
               Controle Administrativo de Chaves Liberadas
             </h2>
             <p className="text-xs text-slate-500">
-              Libere, pause ou revogue instantaneamente qualquer API gerada para seus projetos.
+              Todas as chaves abaixo (novas e já geradas) já incluem a Busca Universal em Tempo Real.
             </p>
           </div>
           <span className="text-xs font-mono tabular-nums text-slate-500">
@@ -454,7 +509,7 @@ if (dados.audioBase64) {
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
                 <th className="py-2.5 px-6">Nome & Chave</th>
                 <th className="py-2.5 px-4">Projeto / Site Alvo</th>
-                <th className="py-2.5 px-4">Funções Permitidas</th>
+                <th className="py-2.5 px-4">Motores Permitidos</th>
                 <th className="py-2.5 px-4">Status</th>
                 <th className="py-2.5 px-4 text-right">Chamadas</th>
                 <th className="py-2.5 px-6 text-right">Ações Admin</th>
@@ -483,7 +538,7 @@ if (dados.audioBase64) {
                     <div className="text-slate-900 font-medium">{k.targetProject}</div>
                     <div className="font-mono text-[11px] text-slate-500">{k.targetSiteUrl}</div>
                   </td>
-                  <td className="py-3 px-4 text-xs text-slate-600">
+                  <td className="py-3 px-4 text-xs text-slate-600 max-w-xs">
                     {k.functions.join(' · ')}
                   </td>
                   <td className="py-3 px-4 text-xs font-medium">

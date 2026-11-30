@@ -16,23 +16,23 @@ export const ActivationGuidePanel: React.FC<ActivationGuidePanelProps> = ({ dash
     },
     {
       num: '02.',
-      title: 'Use a API Padrão Fixa ou Crie Chaves por Função',
-      body: 'Na aba "Gerador & Chaves de API", você já possui a API Padrão Fixa pronta para qualquer plataforma. Se preferir, crie chaves exclusivas por projeto definindo se aquele app pode acessar Conversa em Áudio, as 1.080+ Estruturas de Voz, Pesquisa Real ou GPS Padrão Google.',
+      title: 'Busca Universal em Tempo Real Já Ativa em Todas as Chaves',
+      body: 'Tanto as APIs já geradas quanto as novas APIs criadas no gerador já possuem o motor de Busca Universal em Tempo Real integrado, consultando simultaneamente Texto, Pesquisa Real, Foto, Vídeo, GPS Padrão Google e Áudio com saída amplificada para Alto-Falante.',
     },
     {
       num: '03.',
       title: 'Conecte Seu Outro Site ou App Sem Ligar Direto no Gemini',
-      body: `Configure seu app externo para chamar ${dashboard.fixedEndpoints.unifiedGateway} enviando o header "x-api-key: ${fixedKey}". Nunca coloque chaves do Google Gemini no frontend do seu app cliente: a nossa plataforma central faz a ponte segura e protege contra bloqueios de cota.`,
+      body: `Configure seu app externo para chamar ${dashboard.fixedEndpoints.universalRealtime} ou ${dashboard.fixedEndpoints.unifiedGateway} enviando o header "x-api-key: ${fixedKey}". Nunca coloque chaves do Google Gemini no frontend do seu app cliente: a nossa plataforma central faz a ponte segura com 22+ motores de backup.`,
     },
     {
       num: '04.',
       title: 'Identifique Seu Site e Usuários em Tempo Real no Painel',
-      body: 'Ao fazer requisições ou abrir uma conexão WebSocket no endereço fixo, envie os headers opcionais "x-project-name", "x-site-url" e "x-user-id". Automaticamente o domínio do site e cada pessoa utilizando a API naquele momento aparecem na aba "Visão Geral & Conexões".',
+      body: 'Ao fazer requisições ou abrir uma conexão WebSocket no endereço fixo, envie os headers opcionais "x-project-name", "x-site-url" e "x-user-id". Automaticamente o domínio do site e cada pessoa utilizando a API naquele momento aparecem na aba "Conexões em Tempo Real".',
     },
     {
       num: '05.',
-      title: 'Escudo Anti-Bloqueio de Cota (Upgrade / 429)',
-      body: 'Se a cota gratuita do Gemini atingir o limite e pedir upgrade, o Escudo Anti-Cota em "Diagnóstico & Otimização" detecta o erro 429 e transfere o tráfego na hora para o backup aberto gratuito (Pollinations Open AI, DuckDuckGo + Wikipedia Search, OpenStreetMap GPS e Ponte Neural WebSpeech). Seus clientes não veem erro.',
+      title: 'Escudo Anti-Bloqueio de Cota (Backup Foto, GPS, Vídeo, Áudio e Texto)',
+      body: 'Se a cota gratuita do Gemini atingir o limite e pedir upgrade, o Escudo Anti-Cota detecta o erro 429 e transfere cada modalidade automaticamente para o backup gratuito sem cota: Pollinations (Texto e Foto), DuckDuckGo/Wikipedia/Open-Meteo (Pesquisa), Nominatim/OSRM (GPS), Archive.org/Wikimedia (Vídeo e Foto) e WebAudio/WebSpeech (Alto-Falante).',
     },
   ];
 
@@ -43,8 +43,8 @@ export const ActivationGuidePanel: React.FC<ActivationGuidePanelProps> = ({ dash
           Como Fazer, Conectar e Ativar Suas APIs na Plataforma
         </h2>
         <p className="text-sm text-slate-600 mt-1 leading-relaxed">
-          Siga o roteiro abaixo para colocar a API em funcionamento exato em qualquer site, aplicativo
-          mobile ou sistema externo em menos de dois minutos.
+          Siga o roteiro abaixo para colocar a API Universal em funcionamento exato em qualquer
+          site, aplicativo mobile ou sistema externo em menos de dois minutos.
         </p>
 
         <div className="mt-6 divide-y divide-slate-100">
@@ -61,7 +61,7 @@ export const ActivationGuidePanel: React.FC<ActivationGuidePanelProps> = ({ dash
 
       <div className="bg-white border border-slate-200 rounded-xl p-6">
         <h3 className="text-sm font-semibold text-slate-900 mb-2">
-          Exemplo Rápido de Ativação em Qualquer Site (Copiar e Colar)
+          Exemplo Rápido de Busca Universal (Foto + GPS + Vídeo + Alto-Falante + Texto)
         </h3>
         <pre className="bg-slate-950 text-slate-100 rounded-lg p-4 text-xs font-mono overflow-x-auto leading-relaxed">
           <code>{`// 1. Verificar conexão do seu site com a nossa API
@@ -76,8 +76,8 @@ fetch("${dashboard.fixedEndpoints.ping}", {
   }
 }).then(r => r.json()).then(console.log);
 
-// 2. Gerar conversa em áudio + pesquisa real + GPS Google
-fetch("${dashboard.fixedEndpoints.unifiedGateway}", {
+// 2. Busca Universal em Tempo Real (retorna texto, fotos, vídeos, GPS e áudio)
+fetch("${dashboard.fixedEndpoints.universalRealtime}", {
   method: "POST",
   headers: {
     "Content-Type": "application/json",
@@ -87,12 +87,12 @@ fetch("${dashboard.fixedEndpoints.unifiedGateway}", {
     "x-user-id": "visitante-01"
   },
   body: JSON.stringify({
-    mode: "gps", // "audio_chat" | "search" | "gps"
+    query: "Avenida Paulista São Paulo rotas e pontos turísticos",
     structureId: "AUD-0019",
     includeAudio: true,
-    prompt: "Farmácias abertas perto da Avenida Paulista"
+    speakerBoost: true
   })
-});`}</code>
+}).then(r => r.json()).then(console.log);`}</code>
         </pre>
       </div>
     </div>

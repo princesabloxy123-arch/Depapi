@@ -37,7 +37,7 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ 
   { id: 'providers', label: 'Backup de IAs Grátis', icon: Layers },
   { id: 'audio1000', label: '1.080+ Estruturas Áudio', icon: AudioLines },
   { id: 'diagnostics', label: 'Diagnóstico & Otimização', icon: Cpu },
-  { id: 'playground', label: 'Áudio, Busca & GPS', icon: Mic },
+  { id: 'playground', label: 'Universal, Foto, GPS & Voz', icon: Mic },
   { id: 'guide', label: 'Como Fazer e Ativar', icon: BookOpen },
 ];
 

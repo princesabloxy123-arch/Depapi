@@ -35,11 +35,57 @@ const DATA_DIR =
     : path.resolve(process.cwd(), 'data');
 const STORE_PATH = path.join(DATA_DIR, 'gateway-store.json');
 
+const ALL_KEY_FUNCTIONS: ApiKeyFunction[] = [
+  'omni_all',
+  'universal_realtime',
+  'audio_chat',
+  'audio_speaker',
+  'audio_tts_1000',
+  'real_search',
+  'google_gps',
+  'photo_vision',
+  'video_ai',
+];
+
 function createDefaultProviders(): FreeAiProvider[] {
   return [
     {
+      id: 'gemini-hydrogen-universal',
+      name: 'Gemini Hydrogen Universal (Busca Tudo em Tempo Real)',
+      modelId: 'gemini-4-hydrogen [universal-mesh]',
+      providerFamily: 'Google Gemini + Malha Paralela',
+      category: 'universal_realtime',
+      tier: 'free_gemini',
+      quotaPolicy: 'Orquestração gratuita em tempo real across Foto, GPS, Vídeo, Áudio e Texto',
+      roleInMesh: 'Executa busca universal simultânea conectando todos os motores da API',
+      priority: 1,
+      status: 'online',
+      latencyMs: null,
+      successCount: 0,
+      failoverCount: 0,
+      lastCheckedAt: null,
+      description: 'Motor universal integrado automaticamente em todas as chaves novas e existentes.',
+    },
+    {
+      id: 'universal-open-aggregator',
+      name: 'Agregador Aberto Universal (Zero-Cota Multicanal)',
+      modelId: 'open-universal-mesh-v2',
+      providerFamily: 'Rede Aberta Gratuita',
+      category: 'universal_realtime',
+      tier: 'open_zero_quota',
+      quotaPolicy: '100% Grátis · Sem cota paga ou bloqueio',
+      roleInMesh: 'Combina DuckDuckGo, Wikipedia, Wikimedia Fotos/Vídeos, OSM GPS e Pollinations',
+      priority: 2,
+      status: 'online',
+      latencyMs: null,
+      successCount: 0,
+      failoverCount: 0,
+      lastCheckedAt: null,
+      description: 'Garante resposta universal completa em tempo real mesmo quando o Gemini bloqueia.',
+    },
+    {
       id: 'gemini-hydrogen-primary',
-      name: 'Gemini 4 Hydrogen (Principal)',
+      name: 'Gemini 4 Hydrogen (Texto Principal)',
       modelId: 'gemini-4-hydrogen',
       providerFamily: 'Google Gemini SDK',
       category: 'text_chat',
@@ -52,7 +98,7 @@ function createDefaultProviders(): FreeAiProvider[] {
       successCount: 0,
       failoverCount: 0,
       lastCheckedAt: null,
-      description: 'Modelo principal de alta velocidade conectado à estrutura central do gateway. Nunca exposto diretamente aos apps clientes.',
+      description: 'Modelo principal de alta velocidade conectado à estrutura central do gateway.',
     },
     {
       id: 'gemini-flash-lite-backup',
@@ -69,24 +115,41 @@ function createDefaultProviders(): FreeAiProvider[] {
       successCount: 0,
       failoverCount: 0,
       lastCheckedAt: null,
-      description: 'Acionado automaticamente no Modo Baixa Latência ou quando o modelo principal sofre contenção.',
+      description: 'Acionado automaticamente no Modo Baixa Latência ou contenção de tráfego.',
     },
     {
       id: 'pollinations-open-llm',
-      name: 'Pollinations Open AI Mesh (Sem Cota Paga)',
+      name: 'Pollinations OpenAI-Fast (Backup Texto Sem Cota)',
       modelId: 'openai-fast (Pollinations Open)',
       providerFamily: 'Rede Aberta Gratuita',
       category: 'text_chat',
       tier: 'open_zero_quota',
       quotaPolicy: '100% Grátis · Sem bloqueio de cota paga',
-      roleInMesh: 'Backup estrutural anti-bloqueio quando a cota Gemini exige upgrade',
+      roleInMesh: 'Backup estrutural primário anti-bloqueio quando Gemini retorna 429',
       priority: 3,
       status: 'online',
       latencyMs: null,
       successCount: 0,
       failoverCount: 0,
       lastCheckedAt: null,
-      description: 'Estrutura aberta gratuita acionada instantaneamente pelo escudo anti-cota se o Gemini retornar 429 RESOURCE_EXHAUSTED.',
+      description: 'Estrutura aberta gratuita acionada instantaneamente pelo escudo anti-cota.',
+    },
+    {
+      id: 'pollinations-mistral-backup',
+      name: 'Pollinations Mistral Open (Backup Texto Secundário)',
+      modelId: 'mistral (Pollinations Open)',
+      providerFamily: 'Rede Aberta Gratuita',
+      category: 'text_chat',
+      tier: 'open_zero_quota',
+      quotaPolicy: '100% Grátis · Redundância dupla de texto',
+      roleInMesh: 'Segunda camada de redundância gratuita caso o backup primário oscile',
+      priority: 4,
+      status: 'standby',
+      latencyMs: null,
+      successCount: 0,
+      failoverCount: 0,
+      lastCheckedAt: null,
+      description: 'Assegura continuidade de texto em múltiplas plataformas simultaneamente.',
     },
     {
       id: 'gemini-audio-lite-tts',
@@ -120,24 +183,41 @@ function createDefaultProviders(): FreeAiProvider[] {
       successCount: 0,
       failoverCount: 0,
       lastCheckedAt: null,
-      description: 'Utilizado quando a estrutura selecionada exige locução expressiva ou múltiplos interlocutores.',
+      description: 'Utilizado quando a estrutura selecionada exige locução expressiva.',
     },
     {
       id: 'browser-neural-speech-bridge',
-      name: 'Ponte Neural WebSpeech (Backup Áudio Zero-Cota)',
-      modelId: 'web-speech-neural-bridge',
-      providerFamily: 'Estrutura Aberta Cliente-Servidor',
-      category: 'audio_tts',
+      name: 'Alto-Falante Neural WebAudio + WebSpeech (Zero-Cota)',
+      modelId: 'webaudio-speaker-boost-v1',
+      providerFamily: 'Estrutura Aberta Alto-Falante',
+      category: 'audio_speaker',
       tier: 'open_zero_quota',
-      quotaPolicy: '100% Grátis · Execução ilimitada sem cota',
-      roleInMesh: 'Garante áudio contínuo caso o TTS na nuvem atinja limite de cota',
-      priority: 3,
+      quotaPolicy: '100% Grátis · Saída amplificada ilimitada',
+      roleInMesh: 'Controla ganho de alto-falante e garante voz contínua sem cota',
+      priority: 1,
       status: 'online',
       latencyMs: 1,
       successCount: 0,
       failoverCount: 0,
       lastCheckedAt: null,
-      description: 'Retorna parâmetros vocais calibrados (idioma, pitch, velocidade) para os apps manterem conversa em áudio sem interrupção.',
+      description: 'Reproduz áudio com amplificação limpa no alto-falante e fallback imediato.',
+    },
+    {
+      id: 'streamelements-open-tts',
+      name: 'Open HTTP Voice TTS (Backup Voz Remoto)',
+      modelId: 'open-voice-http-tts',
+      providerFamily: 'Rede Aberta Áudio',
+      category: 'audio_speaker',
+      tier: 'open_zero_quota',
+      quotaPolicy: '100% Grátis · Backup de alto-falante em rede',
+      roleInMesh: 'Alternativa de síntese de voz MP3 aberta para players externos',
+      priority: 2,
+      status: 'online',
+      latencyMs: null,
+      successCount: 0,
+      failoverCount: 0,
+      lastCheckedAt: null,
+      description: 'Fornece fluxo alternativo caso o dispositivo cliente não possua voz nativa.',
     },
     {
       id: 'gemini-transcribe-audio',
@@ -154,7 +234,7 @@ function createDefaultProviders(): FreeAiProvider[] {
       successCount: 0,
       failoverCount: 0,
       lastCheckedAt: null,
-      description: 'Recebe áudio capturado nos aplicativos conectados e transforma em contexto imediato.',
+      description: 'Recebe áudio capturado nos aplicativos conectados e transforma em texto.',
     },
     {
       id: 'gemini-hydrogen-search',
@@ -188,7 +268,24 @@ function createDefaultProviders(): FreeAiProvider[] {
       successCount: 0,
       failoverCount: 0,
       lastCheckedAt: null,
-      description: 'Consulta APIs públicas abertas (DuckDuckGo Instant Answer e Wikipedia REST) em tempo real.',
+      description: 'Consulta APIs públicas abertas (DuckDuckGo e Wikipedia REST) em tempo real.',
+    },
+    {
+      id: 'open-meteo-realtime',
+      name: 'Open-Meteo Clima & Tempo Real (Sem Cota)',
+      modelId: 'open-meteo-forecast-v1',
+      providerFamily: 'Rede Aberta Meteorológica',
+      category: 'real_search',
+      tier: 'open_zero_quota',
+      quotaPolicy: '100% Grátis · Dados meteorológicos ao vivo',
+      roleInMesh: 'Enriquece buscas em tempo real sobre clima, temperatura e previsão',
+      priority: 3,
+      status: 'online',
+      latencyMs: null,
+      successCount: 0,
+      failoverCount: 0,
+      lastCheckedAt: null,
+      description: 'Fornece dados meteorológicos ao vivo gratuitos integrados ao motor universal.',
     },
     {
       id: 'gemini-hydrogen-google-gps',
@@ -205,7 +302,7 @@ function createDefaultProviders(): FreeAiProvider[] {
       successCount: 0,
       failoverCount: 0,
       lastCheckedAt: null,
-      description: 'Usa latitude/longitude em tempo real para retornar lugares, avaliações e links diretos do Google Maps.',
+      description: 'Usa latitude/longitude em tempo real para retornar lugares e links Google Maps.',
     },
     {
       id: 'osm-nominatim-open-gps',
@@ -222,7 +319,109 @@ function createDefaultProviders(): FreeAiProvider[] {
       successCount: 0,
       failoverCount: 0,
       lastCheckedAt: null,
-      description: 'Fornece coordenadas exatas, endereços e links compatíveis com mapas sem custo de cota.',
+      description: 'Fornece coordenadas exatas, endereços e links compatíveis com Google Maps.',
+    },
+    {
+      id: 'osrm-open-routing-gps',
+      name: 'OSRM Rotas & Distâncias GPS (Backup Navegação)',
+      modelId: 'osrm-router-v1',
+      providerFamily: 'Rede Aberta Geoespacial',
+      category: 'google_gps',
+      tier: 'open_zero_quota',
+      quotaPolicy: '100% Grátis · Cálculo real de distância e trajeto',
+      roleInMesh: 'Calcula rotas e tempos de percurso entre coordenadas sem cota paga',
+      priority: 3,
+      status: 'online',
+      latencyMs: null,
+      successCount: 0,
+      failoverCount: 0,
+      lastCheckedAt: null,
+      description: 'Complementa o GPS gratuito com estimativas reais de trajeto rodoviário.',
+    },
+    {
+      id: 'gemini-hydrogen-vision',
+      name: 'Gemini Hydrogen Visão (Análise de Fotos)',
+      modelId: 'gemini-4-hydrogen [multimodal-vision]',
+      providerFamily: 'Google Gemini Multimodal',
+      category: 'photo_vision',
+      tier: 'free_gemini',
+      quotaPolicy: 'Camada Grátis · Leitura de fotos, OCR e cenas',
+      roleInMesh: 'Analisa imagens enviadas por aplicativos em tempo real',
+      priority: 1,
+      status: 'online',
+      latencyMs: null,
+      successCount: 0,
+      failoverCount: 0,
+      lastCheckedAt: null,
+      description: 'Interpreta fotos, documentos, placas e objetos enviados em base64.',
+    },
+    {
+      id: 'wikimedia-open-photos',
+      name: 'Wikimedia Commons Fotos Reais (Busca Aberta)',
+      modelId: 'wikimedia-commons-image-api',
+      providerFamily: 'Rede Aberta Multimídia',
+      category: 'photo_vision',
+      tier: 'open_zero_quota',
+      quotaPolicy: '100% Grátis · Banco global de fotos reais',
+      roleInMesh: 'Busca fotografias reais em tempo real sobre qualquer tema',
+      priority: 2,
+      status: 'online',
+      latencyMs: null,
+      successCount: 0,
+      failoverCount: 0,
+      lastCheckedAt: null,
+      description: 'Retorna URLs de fotos reais de alta resolução da Wikimedia em tempo real.',
+    },
+    {
+      id: 'pollinations-open-photo',
+      name: 'Pollinations Flux Photo (Geração de Imagem Grátis)',
+      modelId: 'flux (Pollinations Open Image)',
+      providerFamily: 'Rede Aberta Multimídia',
+      category: 'photo_vision',
+      tier: 'open_zero_quota',
+      quotaPolicy: '100% Grátis · Sem chave ou cota paga',
+      roleInMesh: 'Gera imagens e fotos sob demanda sem custo de cota Gemini paga',
+      priority: 3,
+      status: 'online',
+      latencyMs: null,
+      successCount: 0,
+      failoverCount: 0,
+      lastCheckedAt: null,
+      description: 'Cria fotos e ilustrações instantaneamente a partir de prompts de texto.',
+    },
+    {
+      id: 'gemini-hydrogen-video-intel',
+      name: 'Gemini Hydrogen Vídeo Intel (Análise & Roteiro)',
+      modelId: 'gemini-4-hydrogen [video-intel]',
+      providerFamily: 'Google Gemini Multimodal',
+      category: 'video_ai',
+      tier: 'free_gemini',
+      quotaPolicy: 'Camada Grátis · Compreensão e roteiro de vídeo',
+      roleInMesh: 'Analisa vídeos enviados ou estrutura narração em vídeo + áudio',
+      priority: 1,
+      status: 'online',
+      latencyMs: null,
+      successCount: 0,
+      failoverCount: 0,
+      lastCheckedAt: null,
+      description: 'Processa conteúdo de vídeo e gera descrições, legendas e roteiros.',
+    },
+    {
+      id: 'archive-wikimedia-open-video',
+      name: 'Archive.org + Wikimedia Vídeos Abertos (Tempo Real)',
+      modelId: 'archive-wikimedia-video-v1',
+      providerFamily: 'Rede Aberta de Vídeo',
+      category: 'video_ai',
+      tier: 'open_zero_quota',
+      quotaPolicy: '100% Grátis · Vídeos MP4/WebM públicos ao vivo',
+      roleInMesh: 'Busca e entrega vídeos reais reproduzíveis sem bloqueio de cota',
+      priority: 2,
+      status: 'online',
+      latencyMs: null,
+      successCount: 0,
+      failoverCount: 0,
+      lastCheckedAt: null,
+      description: 'Localiza clipes reais gratuitos no Internet Archive e Wikimedia Commons.',
     },
   ];
 }
@@ -259,6 +458,7 @@ class GatewayStore {
 
   constructor() {
     this.data = this.loadFromDisk();
+    this.upgradeExistingStructures();
   }
 
   private loadFromDisk(): PersistentStoreData {
@@ -267,15 +467,18 @@ class GatewayStore {
         const raw = fs.readFileSync(STORE_PATH, 'utf-8');
         const parsed = JSON.parse(raw) as Partial<PersistentStoreData>;
         const defaults = createDefaultStore();
+        const existingProviders = Array.isArray(parsed.providers) ? parsed.providers : [];
+        const mergedProviders = defaults.providers.map((def) => {
+          const found = existingProviders.find((p) => p.id === def.id);
+          return found ? { ...def, ...found } : def;
+        });
+
         return {
           ...defaults,
           ...parsed,
           optimizer: { ...defaults.optimizer, ...(parsed.optimizer ?? {}) },
           metrics: { ...defaults.metrics, ...(parsed.metrics ?? {}) },
-          providers:
-            Array.isArray(parsed.providers) && parsed.providers.length > 0
-              ? parsed.providers
-              : defaults.providers,
+          providers: mergedProviders,
           apiKeys: Array.isArray(parsed.apiKeys) ? parsed.apiKeys : [],
           connectedSites: Array.isArray(parsed.connectedSites) ? parsed.connectedSites : [],
           activeUsers: Array.isArray(parsed.activeUsers) ? parsed.activeUsers : [],
@@ -286,6 +489,27 @@ class GatewayStore {
       // Fallback cleanly to defaults if disk store is unreadable
     }
     return createDefaultStore();
+  }
+
+  // Garante que todas as chaves já geradas e a chave padrão recebam Busca Universal em Tempo Real
+  private upgradeExistingStructures(): void {
+    let changed = false;
+    for (const k of this.data.apiKeys) {
+      if (k.isFixedStandard) {
+        for (const fn of ALL_KEY_FUNCTIONS) {
+          if (!k.functions.includes(fn)) {
+            k.functions.push(fn);
+            changed = true;
+          }
+        }
+      } else if (!k.functions.includes('universal_realtime')) {
+        k.functions.push('universal_realtime');
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.save();
+    }
   }
 
   public save(): void {
@@ -307,7 +531,17 @@ class GatewayStore {
 
   public ensureStandardFixedApiKey(): ApiKeyRecord {
     const existing = this.data.apiKeys.find((k) => k.isFixedStandard);
-    if (existing) return existing;
+    if (existing) {
+      let updated = false;
+      for (const fn of ALL_KEY_FUNCTIONS) {
+        if (!existing.functions.includes(fn)) {
+          existing.functions.push(fn);
+          updated = true;
+        }
+      }
+      if (updated) this.save();
+      return existing;
+    }
 
     const rawSecret = `hmk_std_${crypto.randomBytes(18).toString('hex')}`;
     const record: ApiKeyRecord = {
@@ -315,7 +549,7 @@ class GatewayStore {
       name: 'API Padrão Fixa da Plataforma',
       key: rawSecret,
       keyPreview: `${rawSecret.slice(0, 12)}...${rawSecret.slice(-4)}`,
-      functions: ['omni_all', 'audio_chat', 'real_search', 'google_gps', 'audio_tts_1000'],
+      functions: [...ALL_KEY_FUNCTIONS],
       targetProject: 'Todas as Plataformas Conectadas (Padrão)',
       targetSiteUrl: 'https://plataforma-global.conectada',
       status: 'active',
@@ -337,13 +571,18 @@ class GatewayStore {
     targetSiteUrl: string;
     rateLimitPerMin?: number;
   }): ApiKeyRecord {
+    const baseFns = input.functions.length > 0 ? [...input.functions] : ['omni_all' as ApiKeyFunction];
+    if (!baseFns.includes('universal_realtime')) {
+      baseFns.push('universal_realtime');
+    }
+
     const rawSecret = `hmk_live_${crypto.randomBytes(18).toString('hex')}`;
     const record: ApiKeyRecord = {
       id: `key_${crypto.randomUUID().slice(0, 8)}`,
       name: input.name.trim(),
       key: rawSecret,
       keyPreview: `${rawSecret.slice(0, 12)}...${rawSecret.slice(-4)}`,
-      functions: input.functions.length > 0 ? input.functions : ['omni_all'],
+      functions: baseFns,
       targetProject: input.targetProject.trim() || 'Projeto Externo',
       targetSiteUrl: input.targetSiteUrl.trim() || 'https://app-externo.local',
       status: 'active',
@@ -450,7 +689,6 @@ class GatewayStore {
       if (params.connectionType) user.connectionType = params.connectionType;
     }
 
-    // Recalculate active users count per site (active in last 15 min)
     const cutoff = Date.now() - 15 * 60 * 1000;
     this.data.activeUsers = this.data.activeUsers.slice(0, 200);
     for (const s of this.data.connectedSites) {

@@ -9,11 +9,15 @@ interface FreeAiBackupCatalogProps {
 }
 
 const CATEGORY_LABELS: Record<ProviderCategory, string> = {
+  universal_realtime: 'Busca Universal',
   text_chat: 'Texto & Diálogo',
-  audio_tts: 'Áudio & Voz TTS',
-  audio_transcribe: 'Transcrição de Voz',
-  real_search: 'Pesquisa Real Web',
-  google_gps: 'GPS Padrão Google',
+  audio_tts: 'Áudio TTS',
+  audio_speaker: 'Alto-Falante',
+  audio_transcribe: 'Transcrição',
+  real_search: 'Pesquisa Real',
+  google_gps: 'GPS Google',
+  photo_vision: 'Foto & Visão',
+  video_ai: 'Vídeo IA',
 };
 
 export const FreeAiBackupCatalog: React.FC<FreeAiBackupCatalogProps> = ({
@@ -49,12 +53,12 @@ export const FreeAiBackupCatalog: React.FC<FreeAiBackupCatalogProps> = ({
       <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="text-base font-semibold text-slate-900">
-            Backup de Inteligências Artificiais Grátis (Estrutura Unificada)
+            Backup de Inteligências Artificiais Grátis ({providers.length} Motores Integrados)
           </h2>
           <p className="text-xs text-slate-500 mt-1 max-w-2xl">
-            Sua API opera sobre toda esta malha: começa pelo Gemini 4 Hydrogen e modelos gratuitos do
-            Gemini, e alterna automaticamente para estruturas abertas sem cota paga se o Gemini
-            bloquear por limite de uso.
+            Estrutura completa com redundância para Busca Universal, Foto, GPS, Vídeo, Áudio,
+            Alto-Falante e Texto. Se o Gemini atingir limite de cota, os motores abertos assumem em
+            tempo real.
           </p>
         </div>
         <button
