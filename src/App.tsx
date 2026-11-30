@@ -55,6 +55,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [wsConnected, setWsConnected] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const LEGACY_VAULT_KEY = 'hismiler_keys_vault_v1';
@@ -63,6 +64,7 @@ export default function App() {
   const adminPasscodeRef = useRef<string>('');
   const vaultKeysRef = useRef<ApiKeyRecord[]>([]);
   const deletedIdsRef = useRef<string[]>([]);
+  const observedDashboardRef = useRef<AdminDashboardState | null>(null);
   const vaultLoadedRef = useRef(false);
   const isRestoringRef = useRef(false);
   const hasTriedLegacyRestoreRef = useRef(false);
@@ -125,6 +127,7 @@ export default function App() {
 
       const deletedSet = new Set(deletedIdsRef.current);
       const serverKeys = incoming.apiKeys.filter((k) => !k.isFixedStandard && !deletedSet.has(k.id));
+      const isEphemeralServerless = incoming.connectionDiagnostics?.persistenceMode === 'ephemeral_tmp';
 
       // Merge any server keys (e.g. from env REGISTERED_API_KEYS) into local encrypted vault
       let vaultChanged = false;
@@ -134,8 +137,25 @@ export default function App() {
           vaultKeysRef.current.push(sk);
           vaultChanged = true;
         } else {
-          // Keep latest requestCount / lastUsedAt from server while preserving record
-          vaultKeysRef.current[idx] = { ...vaultKeysRef.current[idx], ...sk };
+          const prev = vaultKeysRef.current[idx];
+          const keepHigherUsage =
+            isEphemeralServerless && (prev.requestCount || 0) > (sk.requestCount || 0);
+          vaultKeysRef.current[idx] = keepHigherUsage
+            ? {
+                ...prev,
+                ...sk,
+                requestCount: prev.requestCount,
+                bytesIn: Math.max(prev.bytesIn || 0, sk.bytesIn || 0),
+                bytesOut: Math.max(prev.bytesOut || 0, sk.bytesOut || 0),
+                estimatedTokens: Math.max(prev.estimatedTokens || 0, sk.estimatedTokens || 0),
+                errorCount: Math.max(prev.errorCount || 0, sk.errorCount || 0),
+                cacheHits: Math.max(prev.cacheHits || 0, sk.cacheHits || 0),
+                failovers: Math.max(prev.failovers || 0, sk.failovers || 0),
+                avgLatencyMs: prev.avgLatencyMs || sk.avgLatencyMs,
+                lastUsedAt: prev.lastUsedAt || sk.lastUsedAt,
+                usageBreakdown: prev.usageBreakdown || sk.usageBreakdown,
+              }
+            : { ...prev, ...sk };
           vaultChanged = true;
         }
       }
@@ -220,11 +240,82 @@ export default function App() {
       }
 
       // Never hide saved keys from UI even if server instance momentarily returned []
-      const mergedDisplayKeys = [...serverKeys, ...missingOnServer];
-      return {
+      const mergedDisplayKeys = [...serverKeys, ...missingOnServer].map((k) => {
+        const cached = vaultKeysRef.current.find((vk) => vk.id === k.id);
+        return cached && isEphemeralServerless && (cached.requestCount || 0) > (k.requestCount || 0)
+          ? cached
+          : k;
+      });
+
+      // On ephemeral multi-instance Vercel without shared Redis/KV, preserve previously seen logs/sites across polls
+      const prevObs = observedDashboardRef.current;
+      let mergedLogs = incoming.telemetryLogs;
+      let mergedSites = incoming.connectedSites;
+      let mergedUsers = incoming.activeUsers;
+      let mergedAppConsumption = incoming.connectionDiagnostics?.appConsumption || [];
+
+      if (isEphemeralServerless && prevObs) {
+        const logMap = new Map(prevObs.telemetryLogs.map((l) => [l.id, l]));
+        for (const l of incoming.telemetryLogs) logMap.set(l.id, l);
+        mergedLogs = Array.from(logMap.values())
+          .sort((a, b) => b.timestamp.localeCompare(a.timestamp))
+          .slice(0, 250);
+
+        const siteMap = new Map(
+          prevObs.connectedSites.map((s) => [`${s.siteUrl}::${s.projectName}`, s])
+        );
+        for (const s of incoming.connectedSites) {
+          const key = `${s.siteUrl}::${s.projectName}`;
+          const prev = siteMap.get(key);
+          if (!prev || s.totalRequests >= prev.totalRequests || s.lastSeenAt > prev.lastSeenAt) {
+            siteMap.set(key, s);
+          }
+        }
+        mergedSites = Array.from(siteMap.values()).sort((a, b) =>
+          b.lastSeenAt.localeCompare(a.lastSeenAt)
+        );
+
+        const userMap = new Map(
+          prevObs.activeUsers.map((u) => [`${u.userId}::${u.siteUrl}`, u])
+        );
+        for (const u of incoming.activeUsers) userMap.set(`${u.userId}::${u.siteUrl}`, u);
+        mergedUsers = Array.from(userMap.values()).sort((a, b) =>
+          b.lastSeenAt.localeCompare(a.lastSeenAt)
+        );
+
+        const appMap = new Map(
+          (prevObs.connectionDiagnostics?.appConsumption || []).map((a) => [
+            `${a.siteUrl}::${a.projectName}`,
+            a,
+          ])
+        );
+        for (const a of mergedAppConsumption) {
+          const k = `${a.siteUrl}::${a.projectName}`;
+          const prev = appMap.get(k);
+          if (!prev || a.totalRequests >= prev.totalRequests || a.lastSeenAt > prev.lastSeenAt) {
+            appMap.set(k, a);
+          }
+        }
+        mergedAppConsumption = Array.from(appMap.values()).sort(
+          (a, b) => b.totalRequests - a.totalRequests
+        );
+      }
+
+      const finalState: AdminDashboardState = {
         ...incoming,
         apiKeys: mergedDisplayKeys,
+        connectedSites: mergedSites,
+        activeUsers: mergedUsers,
+        telemetryLogs: mergedLogs,
+        connectionDiagnostics: incoming.connectionDiagnostics
+          ? {
+              ...incoming.connectionDiagnostics,
+              appConsumption: mergedAppConsumption,
+            }
+          : incoming.connectionDiagnostics,
       };
+      observedDashboardRef.current = finalState;
+      return finalState;
     },
     [persistLocalVault]
   );
@@ -249,6 +340,7 @@ export default function App() {
       const data = (await res.json()) as AdminDashboardState;
       const merged = await mergeAndRehydrateDashboard(data, adminToken);
       setDashboard(merged);
+      setLastSyncedAt(new Date().toISOString());
       setLoadError(null);
     } catch {
       setLoadError('Erro de conexão ao consultar o servidor.');
@@ -268,7 +360,7 @@ export default function App() {
       if (pollTimer || cancelled) return;
       pollTimer = setInterval(() => {
         if (!cancelled) void fetchDashboard();
-      }, 4000);
+      }, 2500);
     };
 
     const connectWs = () => {
@@ -296,7 +388,10 @@ export default function App() {
           if (msg.type === 'dashboard:sync' && msg.payload) {
             const nextDash = msg.payload as AdminDashboardState;
             void mergeAndRehydrateDashboard(nextDash, adminToken).then((merged) => {
-              if (!cancelled) setDashboard(merged);
+              if (!cancelled) {
+                setDashboard(merged);
+                setLastSyncedAt(new Date().toISOString());
+              }
             });
           } else if (
             msg.type === 'telemetry:event' &&
@@ -306,7 +401,10 @@ export default function App() {
           ) {
             const nextDash = msg.payload.dashboard;
             void mergeAndRehydrateDashboard(nextDash, adminToken).then((merged) => {
-              if (!cancelled) setDashboard(merged);
+              if (!cancelled) {
+                setDashboard(merged);
+                setLastSyncedAt(new Date().toISOString());
+              }
             });
           }
         } catch {
@@ -399,6 +497,8 @@ export default function App() {
     vaultLoadedRef.current = false;
     vaultKeysRef.current = [];
     deletedIdsRef.current = [];
+    observedDashboardRef.current = null;
+    setLastSyncedAt(null);
     setWsConnected(false);
     setAdminToken(null);
     setDashboard(null);
@@ -576,6 +676,7 @@ export default function App() {
                   dashboard={dashboard}
                   adminToken={adminToken}
                   wsConnected={wsConnected}
+                  lastSyncedAt={lastSyncedAt}
                   onRefresh={fetchDashboard}
                   onNavigate={(tab) => setActiveTab(tab as NavTab)}
                 />

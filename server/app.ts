@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
 import express, { type Express, type Request, type Response } from 'express';
 import {
@@ -27,13 +28,20 @@ import {
   verifyPasscodeConstantTime,
 } from './auth.ts';
 import { validateSafeExternalUrl } from './ssrf-guard.ts';
-import { ALL_KEY_FUNCTIONS, gatewayStore } from './store.ts';
+import {
+  ALL_KEY_FUNCTIONS,
+  createEmptyUsageBreakdown,
+  gatewayStore,
+  getEnvRegisteredKeysCount,
+} from './store.ts';
 import type {
   AdminDashboardState,
   ApiKeyFunction,
   ApiKeyRecord,
   ApiKeyStatus,
+  AppConsumptionSummary,
   ConnectionChannel,
+  ConnectionDiagnosticsReport,
   CustomApiEndpoint,
   CustomApiSweepMode,
   DiagnosticSnapshot,
@@ -116,6 +124,96 @@ export function buildDiagnosticSnapshot(hooks?: GatewayAppHooks): DiagnosticSnap
   };
 }
 
+export function buildConnectionDiagnostics(): ConnectionDiagnosticsReport {
+  const state = gatewayStore.getState();
+  const persistence = gatewayStore.getPersistenceInfo();
+  const adminStatus = isAdminConfigured();
+  const sessionSecretConfigured = Boolean(process.env.SESSION_SECRET?.trim());
+  const sessionSecretStable = sessionSecretConfigured || adminStatus.source === 'env';
+
+  const logs = state.telemetryLogs;
+  const successLogs = logs.filter((l) => l.statusCode < 400);
+  const rejectedLogs = logs.filter((l) => l.statusCode >= 400);
+  const totalCalls = logs.length;
+  const successCalls = successLogs.length;
+  const rejectedCalls = rejectedLogs.length;
+  const successRatePct = totalCalls > 0 ? Math.round((successCalls / totalCalls) * 100) : 100;
+
+  const lastSuccess = successLogs[0] || null;
+  const lastRejected = rejectedLogs[0] || null;
+
+  const appConsumption: AppConsumptionSummary[] = state.connectedSites
+    .map((site) => {
+      const endpointsEntries = Object.entries(site.endpointsUsed || {})
+        .sort((a, b) => b[1] - a[1])
+        .map(([endpoint, count]) => ({ endpoint, count }));
+      if (endpointsEntries.length === 0 && site.lastEndpoint) {
+        endpointsEntries.push({ endpoint: site.lastEndpoint, count: site.totalRequests });
+      }
+      return {
+        id: site.id,
+        projectName: site.projectName,
+        siteUrl: site.siteUrl,
+        apiKeyId: site.apiKeyId,
+        apiKeyName: site.apiKeyName,
+        status: site.status,
+        totalRequests: site.totalRequests,
+        successRequests: site.successRequests ?? site.totalRequests,
+        errorRequests: site.errorRequests ?? 0,
+        estimatedTokens: site.estimatedTokens ?? 0,
+        bytesIn: site.bytesIn ?? 0,
+        bytesOut: site.bytesOut ?? site.bytesConsumed ?? 0,
+        avgLatencyMs: site.avgLatencyMs,
+        activeUsersCount: site.activeUsersCount,
+        lastPlatformLabel: site.lastPlatformLabel || 'Cliente HTTP',
+        lastClientIp: site.lastClientIp || '—',
+        lastEndpoint: site.lastEndpoint,
+        lastSeenAt: site.lastSeenAt,
+        firstConnectedAt: site.firstConnectedAt,
+        endpointsUsed: endpointsEntries,
+        modalityBreakdown: site.modalityBreakdown ?? createEmptyUsageBreakdown(),
+      };
+    })
+    .sort((a, b) => b.totalRequests - a.totalRequests);
+
+  return {
+    checkedAt: new Date().toISOString(),
+    runtimeEnvironment: persistence.runtimeEnvironment,
+    persistenceMode: persistence.persistenceMode,
+    persistenceLabel: persistence.persistenceLabel,
+    persistenceWarning: persistence.persistenceWarning,
+    envChecks: {
+      geminiApiKeyConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      adminPasscodeConfigured: adminStatus.configured,
+      adminAuthSource: adminStatus.source,
+      sessionSecretStable,
+      registeredKeysEnvCount: getEnvRegisteredKeysCount(),
+      sharedStoreConnected: persistence.sharedStoreConnected,
+      sharedStoreError: persistence.sharedStoreError,
+    },
+    summary: {
+      totalCalls,
+      successCalls,
+      rejectedCalls,
+      successRatePct,
+      lastExternalCallAt: lastSuccess?.timestamp || null,
+      lastExternalSite: lastSuccess ? `${lastSuccess.projectName} (${lastSuccess.siteUrl})` : null,
+      lastRejectedCallAt: lastRejected?.timestamp || null,
+      lastRejectedReason: lastRejected?.message || null,
+      lastRejectedEndpoint: lastRejected ? `${lastRejected.httpMethod || 'POST'} ${lastRejected.endpoint}` : null,
+    },
+    acceptedAuthFormats: [
+      'Authorization: Bearer <chave>',
+      'Authorization: <chave>',
+      'x-api-key: <chave>',
+      'x-custom-api-key: <chave>',
+      'api-key: <chave>',
+      '?apiKey=<chave>',
+    ],
+    appConsumption,
+  };
+}
+
 export function buildDashboardState(req?: Request, hooks?: GatewayAppHooks): AdminDashboardState {
   const state = gatewayStore.getState();
   const baseUrl = resolveBaseUrl(req);
@@ -131,6 +229,7 @@ export function buildDashboardState(req?: Request, hooks?: GatewayAppHooks): Adm
     activeUsers: state.activeUsers,
     telemetryLogs: state.telemetryLogs,
     diagnostics: buildDiagnosticSnapshot(hooks),
+    connectionDiagnostics: buildConnectionDiagnostics(),
     encryptedVault: encryptKeysVault(state.apiKeys),
     fixedEndpoints: {
       baseUrl,
@@ -301,18 +400,28 @@ function summarizeResultTelemetry(queryText: string, result: unknown) {
 function extractGatewayApiKeySecret(req: Request): string {
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
   const auth = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
-  const bearer = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
+  const bearer = auth.toLowerCase().startsWith('bearer ')
+    ? auth.slice(7).trim()
+    : auth && !auth.toLowerCase().startsWith('basic ')
+      ? auth
+      : '';
   return (
     (typeof req.headers['x-api-key'] === 'string' ? req.headers['x-api-key'].trim() : '') ||
     (typeof req.headers['x-custom-api-key'] === 'string'
       ? req.headers['x-custom-api-key'].trim()
       : '') ||
+    (typeof req.headers['x-custom-key'] === 'string' ? req.headers['x-custom-key'].trim() : '') ||
+    (typeof req.headers['x-goog-api-key'] === 'string' ? req.headers['x-goog-api-key'].trim() : '') ||
     (typeof req.headers['api-key'] === 'string' ? req.headers['api-key'].trim() : '') ||
     bearer ||
     (typeof req.query.apiKey === 'string' ? req.query.apiKey.trim() : '') ||
     (typeof req.query.key === 'string' ? req.query.key.trim() : '') ||
     (typeof req.query.api_key === 'string' ? req.query.api_key.trim() : '') ||
-    (typeof body.apiKey === 'string' ? body.apiKey.trim() : '')
+    (typeof req.query.token === 'string' ? req.query.token.trim() : '') ||
+    (typeof body.apiKey === 'string' ? body.apiKey.trim() : '') ||
+    (typeof body.api_key === 'string' ? body.api_key.trim() : '') ||
+    (typeof body.key === 'string' ? body.key.trim() : '') ||
+    (typeof body.token === 'string' ? body.token.trim() : '')
   );
 }
 
@@ -430,6 +539,20 @@ function authenticateGatewayRequest(
     apiKey.functions.includes('universal_realtime') ||
     apiKey.functions.includes(requiredFunction);
   if (!hasPermission) {
+    gatewayStore.recordRejectedAttempt({
+      endpoint: req.path,
+      httpMethod: req.method,
+      statusCode: 403,
+      reason: `Chave "${apiKey.name}" sem permissão para "${requiredFunction}".`,
+      siteUrl,
+      clientIp,
+      origin,
+      referer,
+      userAgent,
+      platformLabel,
+      keyPreview: apiKey.keyPreview,
+    });
+    onRejectedBroadcast?.();
     res.status(403).json({
       error: 'FUNCTION_NOT_ALLOWED',
       message: `Esta chave não possui permissão para a função "${requiredFunction}".`,
@@ -438,6 +561,20 @@ function authenticateGatewayRequest(
   }
 
   if (!checkRateLimit(apiKey)) {
+    gatewayStore.recordRejectedAttempt({
+      endpoint: req.path,
+      httpMethod: req.method,
+      statusCode: 429,
+      reason: `Limite por minuto (${apiKey.rateLimitPerMin}/min) atingido na chave "${apiKey.name}".`,
+      siteUrl,
+      clientIp,
+      origin,
+      referer,
+      userAgent,
+      platformLabel,
+      keyPreview: apiKey.keyPreview,
+    });
+    onRejectedBroadcast?.();
     res.status(429).json({
       error: 'KEY_RATE_LIMIT',
       message: 'Limite por minuto desta chave atingido. Tente novamente em instantes.',
@@ -457,6 +594,20 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
   app.set('trust proxy', true);
   app.use(express.json({ limit: '20mb' }));
 
+  // Ensure cross-instance KV / disk sync before handling API requests
+  app.use('/api', async (req, _res, next) => {
+    if (req.path === '/health') {
+      next();
+      return;
+    }
+    await gatewayStore.ensureSynced(req.path === '/admin/dashboard');
+    next();
+  });
+  app.use('/v1', async (_req, _res, next) => {
+    await gatewayStore.ensureSynced();
+    next();
+  });
+
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, uptime: Math.round(process.uptime()) });
   });
@@ -471,7 +622,7 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
     });
   });
 
-  app.post('/api/admin/claim', (req, res) => {
+  app.post('/api/admin/claim', async (req, res) => {
     const status = isAdminConfigured();
     if (status.configured) {
       res.status(409).json({
@@ -495,6 +646,7 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
     state.adminPasscodeHash = hash;
     state.adminPasscodeSalt = salt;
     gatewayStore.save();
+    await gatewayStore.flushSharedStore();
 
     const token = signAdminToken('admin');
     res.json({
@@ -540,11 +692,12 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
   });
 
   // PROTECTED ADMIN CONTROL ROUTES
-  app.get('/api/admin/dashboard', requireAdminAuth, (req, res) => {
+  app.get('/api/admin/dashboard', requireAdminAuth, async (req, res) => {
+    await gatewayStore.ensureSynced(true);
     res.json(buildDashboardState(req, hooks));
   });
 
-  app.post('/api/admin/keys/restore-vault', requireAdminAuth, (req, res) => {
+  app.post('/api/admin/keys/restore-vault', requireAdminAuth, async (req, res) => {
     const vaultToken =
       typeof req.body?.encryptedVault === 'string' ? req.body.encryptedVault.trim() : '';
     if (!vaultToken) {
@@ -560,12 +713,15 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
       return;
     }
     const restoredCount = gatewayStore.restoreVaultKeys(decodedKeys);
+    if (restoredCount > 0) {
+      await gatewayStore.flushSharedStore();
+    }
     const dashboard = buildDashboardState(req, hooks);
     broadcast({ type: 'dashboard:sync', payload: dashboard });
     res.json({ restoredCount, dashboard });
   });
 
-  app.post('/api/admin/keys/restore-keys', requireAdminAuth, (req, res) => {
+  app.post('/api/admin/keys/restore-keys', requireAdminAuth, async (req, res) => {
     const rawKeys = req.body?.keys;
     if (!Array.isArray(rawKeys)) {
       res.status(400).json({ error: 'KEYS_ARRAY_REQUIRED', message: 'Lista de chaves inválida.' });
@@ -573,12 +729,15 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
     }
     const bounded = rawKeys.slice(0, 100) as ApiKeyRecord[];
     const restoredCount = gatewayStore.restoreVaultKeys(bounded);
+    if (restoredCount > 0) {
+      await gatewayStore.flushSharedStore();
+    }
     const dashboard = buildDashboardState(req, hooks);
     broadcast({ type: 'dashboard:sync', payload: dashboard });
     res.json({ restoredCount, dashboard });
   });
 
-  app.post('/api/admin/keys', requireAdminAuth, (req, res) => {
+  app.post('/api/admin/keys', requireAdminAuth, async (req, res) => {
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
     const targetProject = typeof req.body?.targetProject === 'string' ? req.body.targetProject.trim() : '';
     const targetSiteUrl = typeof req.body?.targetSiteUrl === 'string' ? req.body.targetSiteUrl.trim() : '';
@@ -603,13 +762,14 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
       targetSiteUrl,
       rateLimitPerMin,
     });
+    await gatewayStore.flushSharedStore();
 
     const dashboard = buildDashboardState(req, hooks);
     broadcast({ type: 'dashboard:sync', payload: dashboard });
     res.status(201).json({ key: created, encryptedVault: dashboard.encryptedVault });
   });
 
-  app.patch('/api/admin/keys/:id', requireAdminAuth, (req, res) => {
+  app.patch('/api/admin/keys/:id', requireAdminAuth, async (req, res) => {
     const state = gatewayStore.getState();
     const key = state.apiKeys.find((k) => k.id === req.params.id);
     if (!key) {
@@ -637,12 +797,13 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
     }
 
     gatewayStore.save();
+    await gatewayStore.flushSharedStore();
     const dashboard = buildDashboardState(req, hooks);
     broadcast({ type: 'dashboard:sync', payload: dashboard });
     res.json({ key, encryptedVault: dashboard.encryptedVault });
   });
 
-  app.delete('/api/admin/keys/:id', requireAdminAuth, (req, res) => {
+  app.delete('/api/admin/keys/:id', requireAdminAuth, async (req, res) => {
     const headerPass =
       typeof req.headers['x-admin-passcode'] === 'string'
         ? req.headers['x-admin-passcode'].trim()
@@ -671,12 +832,13 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
       res.status(404).json({ error: 'NOT_FOUND', message: 'Chave não encontrada.' });
       return;
     }
+    await gatewayStore.flushSharedStore();
     const dashboard = buildDashboardState(req, hooks);
     broadcast({ type: 'dashboard:sync', payload: dashboard });
     res.json({ deleted: true, encryptedVault: dashboard.encryptedVault });
   });
 
-  app.patch('/api/admin/optimizer', requireAdminAuth, (req, res) => {
+  app.patch('/api/admin/optimizer', requireAdminAuth, async (req, res) => {
     const state = gatewayStore.getState();
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
 
@@ -696,6 +858,7 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
     }
 
     gatewayStore.save();
+    await gatewayStore.flushSharedStore();
     broadcast({ type: 'dashboard:sync', payload: buildDashboardState(req, hooks) });
     res.json({ optimizer: state.optimizer });
   });
@@ -703,6 +866,7 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
   app.post('/api/admin/diagnostics/probe', requireAdminAuth, async (req, res) => {
     try {
       const probe = await runLiveDiagnosticProbes();
+      await gatewayStore.flushSharedStore();
       broadcast({ type: 'dashboard:sync', payload: buildDashboardState(req, hooks) });
       res.json(probe);
     } catch (err) {
@@ -719,13 +883,14 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
     res.json({ cleared });
   });
 
-  app.post('/api/admin/diagnostics/reset-circuit', requireAdminAuth, (req, res) => {
+  app.post('/api/admin/diagnostics/reset-circuit', requireAdminAuth, async (req, res) => {
     const state = gatewayStore.getState();
     state.optimizer.simulateGeminiQuotaBlock = false;
     for (const p of state.providers) {
       p.status = p.priority === 1 || p.tier === 'open_zero_quota' ? 'online' : 'standby';
     }
     gatewayStore.save();
+    await gatewayStore.flushSharedStore();
     broadcast({ type: 'dashboard:sync', payload: buildDashboardState(req, hooks) });
     res.json({ reset: true });
   });
@@ -802,13 +967,14 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
       sweepMode,
       externalTargetUrl: safeExternalUrl,
     });
+    await gatewayStore.flushSharedStore();
 
     const dashboard = buildDashboardState(req, hooks);
     broadcast({ type: 'dashboard:sync', payload: dashboard });
     res.status(201).json({ customApi: created, dashboard });
   });
 
-  app.patch('/api/admin/custom-apis/:id', requireAdminAuth, (req, res) => {
+  app.patch('/api/admin/custom-apis/:id', requireAdminAuth, async (req, res) => {
     const state = gatewayStore.getState();
     const custom = state.customApis.find((c) => c.id === req.params.id);
     if (!custom) {
@@ -819,17 +985,19 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
       custom.status = req.body.status;
     }
     gatewayStore.save();
+    await gatewayStore.flushSharedStore();
     const dashboard = buildDashboardState(req, hooks);
     broadcast({ type: 'dashboard:sync', payload: dashboard });
     res.json({ customApi: custom, dashboard });
   });
 
-  app.delete('/api/admin/custom-apis/:id', requireAdminAuth, (req, res) => {
+  app.delete('/api/admin/custom-apis/:id', requireAdminAuth, async (req, res) => {
     const deleted = gatewayStore.deleteCustomApi(req.params.id);
     if (!deleted) {
       res.status(404).json({ error: 'NOT_FOUND', message: 'API Custom não encontrada.' });
       return;
     }
+    await gatewayStore.flushSharedStore();
     const dashboard = buildDashboardState(req, hooks);
     broadcast({ type: 'dashboard:sync', payload: dashboard });
     res.json({ deleted: true, dashboard });
@@ -841,7 +1009,7 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     res.setHeader(
       'Access-Control-Allow-Headers',
-      'Content-Type, Authorization, x-api-key, x-custom-api-key, api-key, x-ai-model, x-project-name, x-site-url, x-user-id, x-user-name'
+      'Content-Type, Authorization, x-api-key, x-custom-api-key, x-custom-key, x-goog-api-key, api-key, x-ai-model, x-project-name, x-site-url, x-user-id, x-user-name'
     );
     if (req.method === 'OPTIONS') {
       res.status(204).end();
@@ -852,15 +1020,44 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
   app.use('/api/v1', gatewayCorsMiddleware);
   app.use('/v1', gatewayCorsMiddleware);
 
+  // Persist & broadcast any telemetry recorded on /api/v1 or /v1 before response finishes on serverless
+  const flushContext = new AsyncLocalStorage<Promise<void>[]>();
+  gatewayStore.setActivityHook(() => {
+    const flushes = flushContext.getStore();
+    if (flushes) {
+      flushes.push(gatewayStore.flushSharedStore());
+    } else {
+      void gatewayStore.flushSharedStore();
+    }
+  });
+  const flushMiddleware = (_req: Request, res: Response, next: () => void) => {
+    const flushes: Promise<void>[] = [];
+    const origJson = res.json.bind(res);
+    res.json = ((body: unknown) => {
+      if (flushes.length > 0) {
+        const pending = flushes.splice(0, flushes.length);
+        void Promise.allSettled(pending).finally(() => origJson(body));
+        return res;
+      }
+      return origJson(body);
+    }) as Response['json'];
+    flushContext.run(flushes, () => next());
+  };
+  app.use('/api/v1', flushMiddleware);
+  app.use('/v1', flushMiddleware);
+
+  const authGateway = (req: Request, res: Response, fn: ApiKeyFunction): ApiKeyRecord | null =>
+    authenticateGatewayRequest(req, res, fn, () => {
+      broadcast({ type: 'dashboard:sync', payload: buildDashboardState(req, hooks) });
+    });
+
   app.all('/api/v1/ping', (req, res) => {
     if (req.method !== 'GET' && req.method !== 'POST') {
       res.status(405).json({ error: 'METHOD_NOT_ALLOWED' });
       return;
     }
     const start = Date.now();
-    const apiKey = authenticateGatewayRequest(req, res, 'universal_realtime', () => {
-      broadcast({ type: 'dashboard:sync', payload: buildDashboardState(req, hooks) });
-    });
+    const apiKey = authGateway(req, res, 'universal_realtime');
     if (!apiKey) return;
 
     const ctx = extractCallerContext(req, apiKey);
@@ -914,7 +1111,7 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
   });
 
   app.get('/api/v1/structures/audio', (req, res) => {
-    const apiKey = authenticateGatewayRequest(req, res, 'audio_tts_1000');
+    const apiKey = authGateway(req, res, 'audio_tts_1000');
     if (!apiKey) return;
 
     const start = Date.now();
@@ -982,7 +1179,7 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
                     ? 'universal_realtime'
                     : 'omni_all';
 
-    const apiKey = authenticateGatewayRequest(req, res, requiredFn);
+    const apiKey = authGateway(req, res, requiredFn);
     if (!apiKey) return;
 
     const ctx = extractCallerContext(req, apiKey);
@@ -1136,7 +1333,7 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
       res.status(405).json({ error: 'METHOD_NOT_ALLOWED' });
       return;
     }
-    const apiKey = authenticateGatewayRequest(req, res, 'universal_realtime');
+    const apiKey = authGateway(req, res, 'universal_realtime');
     if (!apiKey) return;
 
     const ctx = extractCallerContext(req, apiKey);
@@ -1210,7 +1407,7 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
       res.status(405).json({ error: 'METHOD_NOT_ALLOWED' });
       return;
     }
-    const apiKey = authenticateGatewayRequest(req, res, 'photo_vision');
+    const apiKey = authGateway(req, res, 'photo_vision');
     if (!apiKey) return;
 
     const ctx = extractCallerContext(req, apiKey);
@@ -1278,7 +1475,7 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
       res.status(405).json({ error: 'METHOD_NOT_ALLOWED' });
       return;
     }
-    const apiKey = authenticateGatewayRequest(req, res, 'video_ai');
+    const apiKey = authGateway(req, res, 'video_ai');
     if (!apiKey) return;
 
     const ctx = extractCallerContext(req, apiKey);
@@ -1340,7 +1537,7 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
   });
 
   app.post('/api/v1/audio/synthesize', async (req, res) => {
-    const apiKey = authenticateGatewayRequest(req, res, 'audio_tts_1000');
+    const apiKey = authGateway(req, res, 'audio_tts_1000');
     if (!apiKey) return;
 
     const ctx = extractCallerContext(req, apiKey);
@@ -1403,7 +1600,7 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
   });
 
   app.post('/api/v1/audio/transcribe', async (req, res) => {
-    const apiKey = authenticateGatewayRequest(req, res, 'audio_chat');
+    const apiKey = authGateway(req, res, 'audio_chat');
     if (!apiKey) return;
 
     const ctx = extractCallerContext(req, apiKey);
@@ -1466,7 +1663,7 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
       res.status(405).json({ error: 'METHOD_NOT_ALLOWED' });
       return;
     }
-    const apiKey = authenticateGatewayRequest(req, res, 'real_search');
+    const apiKey = authGateway(req, res, 'real_search');
     if (!apiKey) return;
 
     const ctx = extractCallerContext(req, apiKey);
@@ -1533,7 +1730,7 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
       res.status(405).json({ error: 'METHOD_NOT_ALLOWED' });
       return;
     }
-    const apiKey = authenticateGatewayRequest(req, res, 'google_gps');
+    const apiKey = authGateway(req, res, 'google_gps');
     if (!apiKey) return;
 
     const ctx = extractCallerContext(req, apiKey);
@@ -1598,7 +1795,7 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
   });
 
   app.get('/api/v1/architecture', (req, res) => {
-    const apiKey = authenticateGatewayRequest(req, res, 'universal_realtime');
+    const apiKey = authGateway(req, res, 'universal_realtime');
     if (!apiKey) return;
 
     const ctx = extractCallerContext(req, apiKey);
@@ -1654,7 +1851,7 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
       return;
     }
 
-    const apiKey = authenticateGatewayRequest(req, res, 'universal_realtime');
+    const apiKey = authGateway(req, res, 'universal_realtime');
     if (!apiKey) return;
 
     const ctx = extractCallerContext(req, apiKey);
@@ -1838,7 +2035,7 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
       return;
     }
 
-    const apiKey = authenticateGatewayRequest(req, res, 'universal_realtime');
+    const apiKey = authGateway(req, res, 'universal_realtime');
     if (!apiKey) return;
 
     const slug = String(req.params.slug || '').trim();
@@ -1998,7 +2195,7 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
       return;
     }
 
-    const apiKey = authenticateGatewayRequest(req, res, 'universal_realtime');
+    const apiKey = authGateway(req, res, 'universal_realtime');
     if (!apiKey) return;
 
     const ctx = extractCallerContext(req, apiKey);
@@ -2339,6 +2536,7 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
 
       const completionId = `chatcmpl-${crypto.randomUUID().slice(0, 12)}`;
       if (body.stream === true) {
+        await gatewayStore.flushSharedStore();
         res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
         res.setHeader('Cache-Control', 'no-cache');
         res.setHeader('Connection', 'keep-alive');
@@ -2394,8 +2592,194 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
   };
 
   app.all('/api/v1', handleChatCompletionsOrCustomRoot);
+  app.all('/v1', handleChatCompletionsOrCustomRoot);
   app.all('/api/v1/chat/completions', handleChatCompletionsOrCustomRoot);
   app.all('/v1/chat/completions', handleChatCompletionsOrCustomRoot);
+  app.all('/api/v1/responses', handleChatCompletionsOrCustomRoot);
+  app.all('/v1/responses', handleChatCompletionsOrCustomRoot);
+  app.all('/api/v1/completions', handleChatCompletionsOrCustomRoot);
+  app.all('/v1/completions', handleChatCompletionsOrCustomRoot);
+  app.all('/api/v1/universal/chat/completions', handleChatCompletionsOrCustomRoot);
+  app.all('/api/v1/gateway/chat/completions', handleChatCompletionsOrCustomRoot);
+  app.all('/api/v1/chat/completions/chat/completions', handleChatCompletionsOrCustomRoot);
+
+  // OpenAI-compatible Audio TTS & Image aliases
+  const handleAudioSpeechAlias = async (req: Request, res: Response) => {
+    const apiKey = authenticateGatewayRequest(req, res, 'audio_speaker', () => {
+      broadcast({ type: 'dashboard:sync', payload: buildDashboardState(req, hooks) });
+    });
+    if (!apiKey) return;
+    const ctx = extractCallerContext(req, apiKey);
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const text =
+      (typeof body.input === 'string' && body.input.trim()) ||
+      (typeof body.text === 'string' && body.text.trim()) ||
+      '';
+    if (!text) {
+      res.status(400).json({ error: 'INPUT_REQUIRED', message: 'Envie "input" ou "text".' });
+      return;
+    }
+    try {
+      const result = await executeAudioSynthesis({
+        text,
+        structureId: typeof body.structureId === 'string' ? body.structureId : 'AUD-0001',
+        speakerBoost: true,
+      });
+      const tel = summarizeResultTelemetry(text, result);
+      const recorded = gatewayStore.recordConnectionActivity({
+        apiKey,
+        projectName: ctx.projectName,
+        siteUrl: ctx.siteUrl,
+        userId: ctx.userId,
+        displayName: ctx.displayName,
+        endpoint: req.path,
+        capability: 'Áudio Speech Compatível',
+        providerUsed: result.providerUsed,
+        failoverTriggered: result.failoverTriggered,
+        cacheHit: result.cacheHit,
+        latencyMs: result.latencyMs,
+        statusCode: 200,
+        message: `Áudio gerado (${result.structure.voice})`,
+        httpMethod: ctx.httpMethod,
+        clientIp: ctx.clientIp,
+        origin: ctx.origin,
+        referer: ctx.referer,
+        userAgent: ctx.userAgent,
+        platformLabel: ctx.platformLabel,
+        connectionChannel: 'custom_api',
+        queryPreview: text,
+        requestBytes: ctx.requestBytes,
+        ...tel,
+      });
+      broadcast({
+        type: 'telemetry:event',
+        payload: { ...recorded, dashboard: buildDashboardState(req, hooks) },
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: 'SPEECH_ERROR',
+        message: err instanceof Error ? err.message : 'Erro na síntese de voz.',
+      });
+    }
+  };
+  app.all('/api/v1/audio/speech', handleAudioSpeechAlias);
+  app.all('/v1/audio/speech', handleAudioSpeechAlias);
+
+  const handleImageGenAlias = async (req: Request, res: Response) => {
+    const apiKey = authenticateGatewayRequest(req, res, 'photo_vision', () => {
+      broadcast({ type: 'dashboard:sync', payload: buildDashboardState(req, hooks) });
+    });
+    if (!apiKey) return;
+    const ctx = extractCallerContext(req, apiKey);
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const prompt =
+      (typeof body.prompt === 'string' && body.prompt.trim()) ||
+      (typeof req.query.prompt === 'string' && req.query.prompt.trim()) ||
+      '';
+    if (!prompt) {
+      res.status(400).json({ error: 'PROMPT_REQUIRED', message: 'O campo "prompt" é obrigatório.' });
+      return;
+    }
+    try {
+      const result = await executePhotoAi({ prompt, includeAudioResponse: false });
+      const tel = summarizeResultTelemetry(prompt, result);
+      const recorded = gatewayStore.recordConnectionActivity({
+        apiKey,
+        projectName: ctx.projectName,
+        siteUrl: ctx.siteUrl,
+        userId: ctx.userId,
+        displayName: ctx.displayName,
+        endpoint: req.path,
+        capability: 'Imagem Compatível',
+        providerUsed: result.providerUsed,
+        failoverTriggered: result.failoverTriggered,
+        cacheHit: result.cacheHit,
+        latencyMs: result.latencyMs,
+        statusCode: 200,
+        message: `${result.photos?.length ?? 0} imagens geradas/encontradas`,
+        httpMethod: ctx.httpMethod,
+        clientIp: ctx.clientIp,
+        origin: ctx.origin,
+        referer: ctx.referer,
+        userAgent: ctx.userAgent,
+        platformLabel: ctx.platformLabel,
+        connectionChannel: 'custom_api',
+        queryPreview: prompt,
+        requestBytes: ctx.requestBytes,
+        ...tel,
+      });
+      broadcast({
+        type: 'telemetry:event',
+        payload: { ...recorded, dashboard: buildDashboardState(req, hooks) },
+      });
+      res.json({
+        ok: true,
+        data: (result.photos || []).map((p) => ({ url: p.imageUrl, revised_prompt: p.title })),
+        ...result,
+      });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: 'IMAGE_ERROR',
+        message: err instanceof Error ? err.message : 'Erro ao gerar imagem.',
+      });
+    }
+  };
+  app.all('/api/v1/images/generations', handleImageGenAlias);
+  app.all('/v1/images/generations', handleImageGenAlias);
+
+  // Catch-all diagnostic tracker for any unmatched /api/v1/* or /v1/* path
+  const handleUnmatchedGatewayRoute = (req: Request, res: Response) => {
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+    const referer = typeof req.headers.referer === 'string' ? req.headers.referer.trim() : '';
+    const userAgent = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'].trim() : '';
+    const clientIp = extractClientIp(req);
+    const siteUrl =
+      (typeof req.headers['x-site-url'] === 'string' && req.headers['x-site-url'].trim()) ||
+      origin ||
+      referer ||
+      `IP ${clientIp}`;
+    const rawKey = extractGatewayApiKeySecret(req);
+    const keyPreview = rawKey ? `${rawKey.slice(0, 10)}...${rawKey.slice(-4)}` : undefined;
+
+    gatewayStore.recordRejectedAttempt({
+      endpoint: req.originalUrl.split('?')[0] || req.path,
+      httpMethod: req.method,
+      statusCode: 404,
+      reason: `Site externo chamou rota inexistente (${req.method} ${req.originalUrl}). Use /api/v1, /api/v1/chat/completions, /api/v1/universal ou /api/v1/robot.`,
+      siteUrl,
+      clientIp,
+      origin,
+      referer,
+      userAgent,
+      platformLabel: detectPlatformLabel(userAgent, origin || referer),
+      keyPreview,
+    });
+    broadcast({ type: 'dashboard:sync', payload: buildDashboardState(req, hooks) });
+    res.status(404).json({
+      error: 'ENDPOINT_NOT_FOUND',
+      calledPath: req.originalUrl,
+      message: 'Rota não encontrada no gateway Hismiler AI Mesh.',
+      supportedRoutes: [
+        '/api/v1',
+        '/api/v1/chat/completions',
+        '/v1/chat/completions',
+        '/api/v1/models',
+        '/api/v1/universal',
+        '/api/v1/robot',
+        '/api/v1/sweep',
+        '/api/v1/search',
+        '/api/v1/gps',
+        '/api/v1/photo',
+        '/api/v1/video',
+        '/api/v1/ping',
+      ],
+    });
+  };
+  app.use('/api/v1', handleUnmatchedGatewayRoute);
+  app.use('/v1', handleUnmatchedGatewayRoute);
 
   return app;
 }

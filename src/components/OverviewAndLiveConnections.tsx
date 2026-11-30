@@ -12,6 +12,7 @@ import {
   PlugZap,
   Plus,
   Radio,
+  RefreshCw,
   Search,
   Send,
   Trash2,
@@ -30,6 +31,7 @@ interface OverviewAndLiveConnectionsProps {
   dashboard: AdminDashboardState;
   adminToken: string;
   wsConnected: boolean;
+  lastSyncedAt?: string | null;
   onRefresh: () => Promise<void>;
   onNavigate: (tab: string) => void;
 }
@@ -105,6 +107,7 @@ export const OverviewAndLiveConnections: React.FC<OverviewAndLiveConnectionsProp
   dashboard,
   adminToken,
   wsConnected,
+  lastSyncedAt,
   onRefresh,
   onNavigate,
 }) => {
@@ -120,6 +123,7 @@ export const OverviewAndLiveConnections: React.FC<OverviewAndLiveConnectionsProp
     message: string;
   } | null>(null);
   const [testingHttp, setTestingHttp] = useState(false);
+  const [refreshingNow, setRefreshingNow] = useState(false);
 
   // Filters for detailed live calls inspector
   const [searchFilter, setSearchFilter] = useState('');
@@ -445,6 +449,18 @@ export const OverviewAndLiveConnections: React.FC<OverviewAndLiveConnectionsProp
     setExpandedLogId((prev) => (prev === log.id ? null : log.id));
   };
 
+  const handleManualRefresh = async () => {
+    setRefreshingNow(true);
+    try {
+      await onRefresh();
+    } finally {
+      setRefreshingNow(false);
+    }
+  };
+
+  const connDiag = dashboard.connectionDiagnostics;
+  const appConsumption = connDiag?.appConsumption || [];
+
   return (
     <div className="space-y-8">
       {/* 4-column KPI strip */}
@@ -501,6 +517,290 @@ export const OverviewAndLiveConnections: React.FC<OverviewAndLiveConnectionsProp
           </div>
         </div>
       </div>
+
+      {/* API Connection Diagnostics + Vercel Readiness */}
+      {connDiag && (
+        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">
+                Diagnóstico da Conexão com Nossa API (Tempo Real &amp; Vercel)
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Ambiente:{' '}
+                <span className="font-medium text-slate-800">{connDiag.persistenceLabel}</span>
+                {lastSyncedAt && (
+                  <>
+                    {' '}
+                    · Atualizado às{' '}
+                    <span className="font-mono tabular-nums">{formatClock(lastSyncedAt)}</span>
+                  </>
+                )}
+              </p>
+            </div>
+            <div className="flex items-center gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={handleManualRefresh}
+                disabled={refreshingNow}
+                className="py-1.5 px-3 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-60 text-slate-800 text-xs font-medium rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshingNow ? 'animate-spin' : ''}`} />
+                <span>{refreshingNow ? 'Atualizando...' : 'Atualizar Agora'}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="p-6 space-y-5">
+            {connDiag.persistenceWarning && (
+              <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900 leading-relaxed">
+                <span className="font-semibold">Atenção Serverless na Vercel: </span>
+                {connDiag.persistenceWarning}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6 divide-y md:divide-y-0 md:divide-x divide-slate-200">
+              <div className="space-y-2 pt-2 md:pt-0">
+                <div className="text-xs font-semibold text-slate-900">
+                  Saúde de Chamadas Externas
+                </div>
+                <div className="space-y-1 text-xs text-slate-600 font-mono tabular-nums">
+                  <div className="flex justify-between">
+                    <span>Taxa de Sucesso:</span>
+                    <span className="font-semibold text-slate-900">
+                      {connDiag.summary.successRatePct}% ({connDiag.summary.successCalls}/
+                      {connDiag.summary.totalCalls})
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Chamadas Rejeitadas:</span>
+                    <span
+                      className={
+                        connDiag.summary.rejectedCalls > 0
+                          ? 'font-semibold text-red-700'
+                          : 'text-slate-700'
+                      }
+                    >
+                      {connDiag.summary.rejectedCalls}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span>Último Chamado OK:</span>
+                    <span className="truncate text-slate-800">
+                      {connDiag.summary.lastExternalCallAt
+                        ? formatTimeAgo(connDiag.summary.lastExternalCallAt)
+                        : 'aguardando'}
+                    </span>
+                  </div>
+                </div>
+                {connDiag.summary.lastExternalSite && (
+                  <div className="text-[11px] text-slate-500 truncate">
+                    Último site: {connDiag.summary.lastExternalSite}
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-2 pt-4 md:pt-0 md:pl-6">
+                <div className="text-xs font-semibold text-slate-900">
+                  Variáveis &amp; Chaves no Servidor
+                </div>
+                <div className="space-y-1 text-xs text-slate-600">
+                  <div className="flex justify-between">
+                    <span>GEMINI_API_KEY:</span>
+                    <span
+                      className={
+                        connDiag.envChecks.geminiApiKeyConfigured
+                          ? 'text-emerald-700 font-medium'
+                          : 'text-amber-700 font-medium'
+                      }
+                    >
+                      {connDiag.envChecks.geminiApiKeyConfigured ? 'Configurada' : 'Usando Backup Grátis'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>SESSION_SECRET Estável:</span>
+                    <span
+                      className={
+                        connDiag.envChecks.sessionSecretStable
+                          ? 'text-emerald-700 font-medium'
+                          : 'text-amber-700 font-medium'
+                      }
+                    >
+                      {connDiag.envChecks.sessionSecretStable
+                        ? 'Sim (Multisite OK)'
+                        : 'Efêmero (Defina na Vercel)'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Redis / KV Compartilhado:</span>
+                    <span
+                      className={
+                        connDiag.envChecks.sharedStoreConnected
+                          ? 'text-emerald-700 font-medium'
+                          : 'text-slate-600'
+                      }
+                    >
+                      {connDiag.envChecks.sharedStoreConnected
+                        ? 'Sincronizado'
+                        : connDiag.runtimeEnvironment === 'vercel_serverless'
+                          ? 'Não conectado'
+                          : 'Modo Node Local'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Chaves no Env (Vercel):</span>
+                    <span className="font-mono tabular-nums text-slate-900">
+                      {connDiag.envChecks.registeredKeysEnvCount}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-2 pt-4 md:pt-0 md:pl-6">
+                <div className="text-xs font-semibold text-slate-900">
+                  Autenticação &amp; Rotas Aceitas
+                </div>
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  Sites externos usando <span className="font-mono">CUSTOM_AI_API_URL</span>,{' '}
+                  <span className="font-mono">CUSTOM_AI_API_KEY</span> ou{' '}
+                  <span className="font-mono">AI_API_KEY</span> podem chamar{' '}
+                  <span className="font-mono">/api/v1</span>,{' '}
+                  <span className="font-mono">/api/v1/chat/completions</span>,{' '}
+                  <span className="font-mono">/v1/chat/completions</span>,{' '}
+                  <span className="font-mono">/api/v1/universal</span> ou{' '}
+                  <span className="font-mono">/api/v1/robot</span>.
+                </p>
+                <div className="text-[11px] font-mono text-slate-500">
+                  Headers: Authorization Bearer · x-api-key · x-custom-api-key · api-key
+                </div>
+              </div>
+            </div>
+
+            {connDiag.summary.lastRejectedReason && (
+              <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-900">
+                <span className="font-semibold">Última Tentativa Rejeitada: </span>
+                <span className="font-mono">{connDiag.summary.lastRejectedEndpoint}</span> —{' '}
+                {connDiag.summary.lastRejectedReason} (
+                {formatTimeAgo(connDiag.summary.lastRejectedCallAt)})
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* Detailed App / Site Consumption Table */}
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">
+              Consumo Detalhado por App / Site Conectado
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Detalhamento por aplicativo externo: requisições aceitas vs erros, consumo por
+              modalidade (Chat/Custom, Robô, Universal, Busca, GPS, Foto, Vídeo, Áudio), endpoints e
+              tráfego de entrada/saída.
+            </p>
+          </div>
+          <span className="text-xs font-mono tabular-nums text-slate-500">
+            {appConsumption.length} app(s) registrado(s)
+          </span>
+        </div>
+
+        {appConsumption.length === 0 ? (
+          <div className="px-6 py-8 text-center text-xs text-slate-500">
+            Nenhum consumo externo detalhado registrado ainda. Assim que seu site enviar uma
+            chamada para <span className="font-mono">/api/v1</span> ou{' '}
+            <span className="font-mono">/api/v1/chat/completions</span>, os dados por app e rota
+            aparecerão aqui.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
+                  <th className="py-2.5 px-6">App / Site Externo</th>
+                  <th className="py-2.5 px-4 text-right">Chamadas (OK / Erro)</th>
+                  <th className="py-2.5 px-4">Consumo por Modalidade</th>
+                  <th className="py-2.5 px-4">Rotas Acessadas</th>
+                  <th className="py-2.5 px-4 text-right">Tokens &amp; Tráfego (In/Out)</th>
+                  <th className="py-2.5 px-6 text-right">Ação</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-xs">
+                {appConsumption.map((app) => {
+                  const mb = app.modalityBreakdown;
+                  return (
+                    <tr key={app.id} className="hover:bg-slate-50/70">
+                      <td className="py-3 px-6">
+                        <div className="font-semibold text-slate-900">{app.projectName}</div>
+                        <div className="font-mono text-[11px] text-slate-600 truncate max-w-[230px]">
+                          {isSafeHttpUrl(app.siteUrl) ? (
+                            <a
+                              href={app.siteUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-blue-600 hover:underline inline-flex items-center gap-1"
+                            >
+                              <span className="truncate max-w-[200px]">{app.siteUrl}</span>
+                              <ExternalLink className="w-3 h-3 shrink-0" />
+                            </a>
+                          ) : (
+                            app.siteUrl
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-400 mt-0.5 font-mono">
+                          {app.apiKeyName} · {app.lastPlatformLabel} · IP {app.lastClientIp}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums">
+                        <div className="font-semibold text-slate-900">{app.totalRequests} req</div>
+                        <div className="text-[11px] text-slate-500">
+                          <span className="text-emerald-700">{app.successRequests} OK</span> ·{' '}
+                          <span className={app.errorRequests > 0 ? 'text-red-600' : 'text-slate-400'}>
+                            {app.errorRequests} erro
+                          </span>
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 font-mono tabular-nums text-[11px] text-slate-600">
+                        Chat/Custom {mb.custom} · Robô {mb.robot} · Univ {mb.universal} · Busca{' '}
+                        {mb.search} · GPS {mb.gps} · Foto {mb.photo} · Vídeo {mb.video} · Áudio{' '}
+                        {mb.audio}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-[11px] text-slate-700 max-w-[220px]">
+                        {app.endpointsUsed.slice(0, 3).map((e) => (
+                          <div key={e.endpoint} className="truncate">
+                            {e.endpoint} ({e.count})
+                          </div>
+                        ))}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums">
+                        <div className="text-slate-900">
+                          {app.estimatedTokens.toLocaleString('pt-BR')} tok
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          In {formatBytes(app.bytesIn)} · Out {formatBytes(app.bytesOut)}
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          {app.avgLatencyMs} ms · {formatTimeAgo(app.lastSeenAt)}
+                        </div>
+                      </td>
+                      <td className="py-3 px-6 text-right">
+                        <button
+                          type="button"
+                          onClick={() => setSearchFilter(app.siteUrl)}
+                          className="py-1 px-2.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-100 cursor-pointer whitespace-nowrap"
+                        >
+                          Filtrar Chamados
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
 
       {/* Per-Generated-Key Real Consumption */}
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">

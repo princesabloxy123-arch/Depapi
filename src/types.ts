@@ -134,6 +134,8 @@ export interface ConnectedSiteSession {
   activeUsersCount: number;
   status: 'connected' | 'idle';
   totalRequests: number;
+  successRequests?: number;
+  errorRequests?: number;
   avgLatencyMs: number;
   lastEndpoint: string;
   lastProviderUsed: string;
@@ -144,7 +146,11 @@ export interface ConnectedSiteSession {
   lastChannel?: ConnectionChannel;
   lastQueryPreview?: string;
   bytesConsumed?: number;
+  bytesIn?: number;
+  bytesOut?: number;
   estimatedTokens?: number;
+  endpointsUsed?: Record<string, number>;
+  modalityBreakdown?: ApiKeyUsageBreakdown;
 }
 
 export interface ActiveUserSession {
@@ -227,6 +233,60 @@ export interface DiagnosticSnapshot {
   wsExternalClients: number;
 }
 
+export interface AppConsumptionSummary {
+  id: string;
+  projectName: string;
+  siteUrl: string;
+  apiKeyId: string;
+  apiKeyName: string;
+  status: 'connected' | 'idle';
+  totalRequests: number;
+  successRequests: number;
+  errorRequests: number;
+  estimatedTokens: number;
+  bytesIn: number;
+  bytesOut: number;
+  avgLatencyMs: number;
+  activeUsersCount: number;
+  lastPlatformLabel: string;
+  lastClientIp: string;
+  lastEndpoint: string;
+  lastSeenAt: string;
+  firstConnectedAt: string;
+  endpointsUsed: Array<{ endpoint: string; count: number }>;
+  modalityBreakdown: ApiKeyUsageBreakdown;
+}
+
+export interface ConnectionDiagnosticsReport {
+  checkedAt: string;
+  runtimeEnvironment: 'vercel_serverless' | 'node_server';
+  persistenceMode: 'upstash_kv' | 'local_disk' | 'ephemeral_tmp';
+  persistenceLabel: string;
+  persistenceWarning: string | null;
+  envChecks: {
+    geminiApiKeyConfigured: boolean;
+    adminPasscodeConfigured: boolean;
+    adminAuthSource: 'env' | 'claimed' | 'unclaimed';
+    sessionSecretStable: boolean;
+    registeredKeysEnvCount: number;
+    sharedStoreConnected: boolean;
+    sharedStoreError: string | null;
+  };
+  summary: {
+    totalCalls: number;
+    successCalls: number;
+    rejectedCalls: number;
+    successRatePct: number;
+    lastExternalCallAt: string | null;
+    lastExternalSite: string | null;
+    lastRejectedCallAt: string | null;
+    lastRejectedReason: string | null;
+    lastRejectedEndpoint: string | null;
+  };
+  acceptedAuthFormats: string[];
+  appConsumption: AppConsumptionSummary[];
+}
+
 export interface AdminDashboardState {
   apiKeys: ApiKeyRecord[];
   customApis: CustomApiEndpoint[];
@@ -236,6 +296,7 @@ export interface AdminDashboardState {
   activeUsers: ActiveUserSession[];
   telemetryLogs: TelemetryLog[];
   diagnostics: DiagnosticSnapshot;
+  connectionDiagnostics: ConnectionDiagnosticsReport;
   encryptedVault?: string;
   fixedEndpoints: {
     baseUrl: string;

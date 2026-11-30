@@ -2,6 +2,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createSignedApiKey, verifySignedApiKey } from './auth.ts';
+import {
+  getSharedKvCredentials,
+  getSharedKvRuntimeStatus,
+  pullSharedKvJson,
+  pushSharedKvJson,
+} from './shared-kv.ts';
 import type {
   ActiveUserSession,
   ApiKeyFunction,
@@ -48,6 +54,24 @@ export function createEmptyUsageBreakdown(): ApiKeyUsageBreakdown {
     custom: 0,
     ping: 0,
   };
+}
+
+function classifyUsageBucket(endpoint: string): keyof ApiKeyUsageBreakdown {
+  const ep = endpoint.toLowerCase();
+  if (ep.includes('/custom/') || ep.includes('/chat/completions') || ep.includes('/responses') || ep === '/v1' || ep === '/api/v1') {
+    return 'custom';
+  }
+  if (ep.includes('/robot')) return 'robot';
+  if (ep.includes('/universal') || ep.includes('/sweep') || ep.includes('/architecture') || ep.includes('/completions')) {
+    return 'universal';
+  }
+  if (ep.includes('/search')) return 'search';
+  if (ep.includes('/gps')) return 'gps';
+  if (ep.includes('/photo') || ep.includes('/images/')) return 'photo';
+  if (ep.includes('/video')) return 'video';
+  if (ep.includes('/audio') || ep.includes('/structures/audio')) return 'audio';
+  if (ep.includes('/ping') || ep.includes('/models') || ep === '/ws') return 'ping';
+  return 'universal';
 }
 
 const DATA_DIR =
@@ -590,17 +614,317 @@ function loadEnvRegisteredKeys(): ApiKeyRecord[] {
   return results;
 }
 
+export function getEnvRegisteredKeysCount(): number {
+  return loadEnvRegisteredKeys().length;
+}
+
 class GatewayStore {
   private data: PersistentStoreData;
+  private lastDiskMtimeMs = 0;
+  private lastKvPullAt = 0;
+  private syncPromise: Promise<void> | null = null;
+  private activityHook: (() => void) | null = null;
 
   constructor() {
     this.data = this.loadFromDisk();
     this.hydrateEnvAndUpgrade();
   }
 
+  public setActivityHook(hook: (() => void) | null): void {
+    this.activityHook = hook;
+  }
+
+  private mergeStorePayload(incoming: Partial<PersistentStoreData>): boolean {
+    let changed = false;
+
+    if (
+      !this.data.adminPasscodeHash &&
+      typeof incoming.adminPasscodeHash === 'string' &&
+      typeof incoming.adminPasscodeSalt === 'string'
+    ) {
+      this.data.adminPasscodeHash = incoming.adminPasscodeHash;
+      this.data.adminPasscodeSalt = incoming.adminPasscodeSalt;
+      changed = true;
+    }
+
+    if (Array.isArray(incoming.revokedKeyIds)) {
+      for (const revId of incoming.revokedKeyIds) {
+        if (typeof revId === 'string' && !this.data.revokedKeyIds.includes(revId)) {
+          this.data.revokedKeyIds.push(revId);
+          changed = true;
+        }
+      }
+    }
+
+    const revokedSet = new Set(this.data.revokedKeyIds);
+
+    if (Array.isArray(incoming.apiKeys)) {
+      for (const rk of incoming.apiKeys) {
+        if (!rk || typeof rk.id !== 'string' || rk.isFixedStandard || revokedSet.has(rk.id)) continue;
+        const local = this.data.apiKeys.find((k) => k.id === rk.id || k.key === rk.key);
+        if (!local) {
+          this.data.apiKeys.push(rk);
+          changed = true;
+        } else {
+          if ((rk.requestCount || 0) > (local.requestCount || 0)) {
+            local.requestCount = rk.requestCount;
+            local.bytesIn = Math.max(local.bytesIn || 0, rk.bytesIn || 0);
+            local.bytesOut = Math.max(local.bytesOut || 0, rk.bytesOut || 0);
+            local.estimatedTokens = Math.max(local.estimatedTokens || 0, rk.estimatedTokens || 0);
+            local.errorCount = Math.max(local.errorCount || 0, rk.errorCount || 0);
+            local.cacheHits = Math.max(local.cacheHits || 0, rk.cacheHits || 0);
+            local.failovers = Math.max(local.failovers || 0, rk.failovers || 0);
+            if (rk.avgLatencyMs) local.avgLatencyMs = rk.avgLatencyMs;
+            if (rk.lastUsedAt && (!local.lastUsedAt || rk.lastUsedAt > local.lastUsedAt)) {
+              local.lastUsedAt = rk.lastUsedAt;
+            }
+            if (rk.usageBreakdown) {
+              local.usageBreakdown = {
+                universal: Math.max(local.usageBreakdown?.universal || 0, rk.usageBreakdown.universal || 0),
+                robot: Math.max(local.usageBreakdown?.robot || 0, rk.usageBreakdown.robot || 0),
+                search: Math.max(local.usageBreakdown?.search || 0, rk.usageBreakdown.search || 0),
+                gps: Math.max(local.usageBreakdown?.gps || 0, rk.usageBreakdown.gps || 0),
+                photo: Math.max(local.usageBreakdown?.photo || 0, rk.usageBreakdown.photo || 0),
+                video: Math.max(local.usageBreakdown?.video || 0, rk.usageBreakdown.video || 0),
+                audio: Math.max(local.usageBreakdown?.audio || 0, rk.usageBreakdown.audio || 0),
+                custom: Math.max(local.usageBreakdown?.custom || 0, rk.usageBreakdown.custom || 0),
+                ping: Math.max(local.usageBreakdown?.ping || 0, rk.usageBreakdown.ping || 0),
+              };
+            }
+            changed = true;
+          }
+        }
+      }
+      this.data.apiKeys = this.data.apiKeys.filter((k) => !revokedSet.has(k.id));
+    }
+
+    if (Array.isArray(incoming.customApis)) {
+      for (const rc of incoming.customApis) {
+        if (!rc || typeof rc.id !== 'string') continue;
+        const local = this.data.customApis.find((c) => c.id === rc.id);
+        if (!local) {
+          this.data.customApis.push(rc);
+          changed = true;
+        } else if ((rc.requestCount || 0) > (local.requestCount || 0)) {
+          local.requestCount = rc.requestCount;
+          local.lastUsedAt = rc.lastUsedAt;
+          changed = true;
+        }
+      }
+    }
+
+    if (Array.isArray(incoming.connectedSites)) {
+      for (const rs of incoming.connectedSites) {
+        if (!rs || typeof rs.siteUrl !== 'string') continue;
+        const local = this.data.connectedSites.find(
+          (s) => s.siteUrl === rs.siteUrl && s.projectName === rs.projectName
+        );
+        if (!local) {
+          this.data.connectedSites.push(rs);
+          changed = true;
+        } else {
+          if ((rs.totalRequests || 0) > (local.totalRequests || 0) || rs.lastSeenAt > local.lastSeenAt) {
+            local.totalRequests = Math.max(local.totalRequests || 0, rs.totalRequests || 0);
+            local.successRequests = Math.max(local.successRequests || 0, rs.successRequests || 0);
+            local.errorRequests = Math.max(local.errorRequests || 0, rs.errorRequests || 0);
+            local.bytesConsumed = Math.max(local.bytesConsumed || 0, rs.bytesConsumed || 0);
+            local.bytesIn = Math.max(local.bytesIn || 0, rs.bytesIn || 0);
+            local.bytesOut = Math.max(local.bytesOut || 0, rs.bytesOut || 0);
+            local.estimatedTokens = Math.max(local.estimatedTokens || 0, rs.estimatedTokens || 0);
+            if (rs.lastSeenAt > local.lastSeenAt) {
+              local.lastSeenAt = rs.lastSeenAt;
+              local.lastEndpoint = rs.lastEndpoint;
+              local.lastProviderUsed = rs.lastProviderUsed;
+              local.lastClientIp = rs.lastClientIp || local.lastClientIp;
+              local.lastPlatformLabel = rs.lastPlatformLabel || local.lastPlatformLabel;
+              local.lastQueryPreview = rs.lastQueryPreview || local.lastQueryPreview;
+              local.status = rs.status;
+            }
+            if (rs.endpointsUsed) {
+              local.endpointsUsed = local.endpointsUsed || {};
+              for (const [ep, cnt] of Object.entries(rs.endpointsUsed)) {
+                local.endpointsUsed[ep] = Math.max(local.endpointsUsed[ep] || 0, Number(cnt) || 0);
+              }
+            }
+            if (rs.modalityBreakdown) {
+              const cur = local.modalityBreakdown || createEmptyUsageBreakdown();
+              local.modalityBreakdown = {
+                universal: Math.max(cur.universal, rs.modalityBreakdown.universal || 0),
+                robot: Math.max(cur.robot, rs.modalityBreakdown.robot || 0),
+                search: Math.max(cur.search, rs.modalityBreakdown.search || 0),
+                gps: Math.max(cur.gps, rs.modalityBreakdown.gps || 0),
+                photo: Math.max(cur.photo, rs.modalityBreakdown.photo || 0),
+                video: Math.max(cur.video, rs.modalityBreakdown.video || 0),
+                audio: Math.max(cur.audio, rs.modalityBreakdown.audio || 0),
+                custom: Math.max(cur.custom, rs.modalityBreakdown.custom || 0),
+                ping: Math.max(cur.ping, rs.modalityBreakdown.ping || 0),
+              };
+            }
+            changed = true;
+          }
+        }
+      }
+      this.data.connectedSites.sort((a, b) => b.lastSeenAt.localeCompare(a.lastSeenAt));
+      this.data.connectedSites = this.data.connectedSites.slice(0, 100);
+    }
+
+    if (Array.isArray(incoming.activeUsers)) {
+      for (const ru of incoming.activeUsers) {
+        if (!ru || typeof ru.userId !== 'string') continue;
+        const local = this.data.activeUsers.find(
+          (u) => u.userId === ru.userId && u.projectName === ru.projectName && u.siteUrl === ru.siteUrl
+        );
+        if (!local) {
+          this.data.activeUsers.push(ru);
+          changed = true;
+        } else if (ru.lastSeenAt > local.lastSeenAt) {
+          local.lastSeenAt = ru.lastSeenAt;
+          local.currentAction = ru.currentAction;
+          local.clientIp = ru.clientIp || local.clientIp;
+          local.platformLabel = ru.platformLabel || local.platformLabel;
+          changed = true;
+        }
+      }
+      this.data.activeUsers.sort((a, b) => b.lastSeenAt.localeCompare(a.lastSeenAt));
+      this.data.activeUsers = this.data.activeUsers.slice(0, 200);
+    }
+
+    if (Array.isArray(incoming.telemetryLogs)) {
+      const seenIds = new Set(this.data.telemetryLogs.map((l) => l.id));
+      for (const rl of incoming.telemetryLogs) {
+        if (rl && typeof rl.id === 'string' && !seenIds.has(rl.id)) {
+          this.data.telemetryLogs.push(rl);
+          seenIds.add(rl.id);
+          changed = true;
+        }
+      }
+      this.data.telemetryLogs.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+      this.data.telemetryLogs = this.data.telemetryLogs.slice(0, 250);
+    }
+
+    if (incoming.metrics) {
+      if ((incoming.metrics.totalRequests || 0) > this.data.metrics.totalRequests) {
+        this.data.metrics.totalRequests = incoming.metrics.totalRequests;
+        this.data.metrics.cacheHits = Math.max(this.data.metrics.cacheHits, incoming.metrics.cacheHits || 0);
+        this.data.metrics.quotaBlocksDetected = Math.max(
+          this.data.metrics.quotaBlocksDetected,
+          incoming.metrics.quotaBlocksDetected || 0
+        );
+        this.data.metrics.failoversExecuted = Math.max(
+          this.data.metrics.failoversExecuted,
+          incoming.metrics.failoversExecuted || 0
+        );
+        this.data.metrics.totalLatencyMs = Math.max(
+          this.data.metrics.totalLatencyMs,
+          incoming.metrics.totalLatencyMs || 0
+        );
+        changed = true;
+      }
+    }
+
+    return changed;
+  }
+
+  public async ensureSynced(force = false): Promise<void> {
+    // 1. Check disk file updates (multi-worker or external updates)
+    try {
+      if (fs.existsSync(STORE_PATH)) {
+        const stat = fs.statSync(STORE_PATH);
+        if (stat.mtimeMs > this.lastDiskMtimeMs) {
+          this.lastDiskMtimeMs = stat.mtimeMs;
+          const raw = fs.readFileSync(STORE_PATH, 'utf-8');
+          const parsed = JSON.parse(raw) as Partial<PersistentStoreData>;
+          this.mergeStorePayload(parsed);
+        }
+      }
+    } catch {
+      // Ignore transient disk read errors
+    }
+
+    // 2. Sync with shared Redis / Vercel KV when configured
+    const creds = getSharedKvCredentials();
+    if (!creds) return;
+
+    const now = Date.now();
+    if (!force && now - this.lastKvPullAt < 800) {
+      return;
+    }
+    if (this.syncPromise) {
+      await this.syncPromise;
+      return;
+    }
+
+    this.syncPromise = (async () => {
+      this.lastKvPullAt = Date.now();
+      const remote = await pullSharedKvJson<Partial<PersistentStoreData>>();
+      if (remote && this.mergeStorePayload(remote)) {
+        this.save();
+      }
+    })();
+
+    try {
+      await this.syncPromise;
+    } finally {
+      this.syncPromise = null;
+    }
+  }
+
+  public async flushSharedStore(): Promise<void> {
+    this.save();
+    const creds = getSharedKvCredentials();
+    if (!creds) return;
+    // Pull & merge briefly so concurrent lambdas don't clobber each other
+    const remote = await pullSharedKvJson<Partial<PersistentStoreData>>();
+    if (remote) {
+      this.mergeStorePayload(remote);
+      this.save();
+    }
+    await pushSharedKvJson(this.data);
+  }
+
+  public getPersistenceInfo() {
+    const kvStatus = getSharedKvRuntimeStatus();
+    const isVercel = process.env.VERCEL === '1';
+    const persistenceMode: 'upstash_kv' | 'local_disk' | 'ephemeral_tmp' = kvStatus.configured
+      ? 'upstash_kv'
+      : isVercel
+        ? 'ephemeral_tmp'
+        : 'local_disk';
+
+    const persistenceLabel =
+      persistenceMode === 'upstash_kv'
+        ? `${kvStatus.providerLabel || 'Redis/KV'} Compartilhado (Vercel)`
+        : persistenceMode === 'local_disk'
+          ? 'Disco Local Persistente (Servidor Node)'
+          : 'Memória + /tmp Efêmero (Serverless Isolado)';
+
+    const persistenceWarning =
+      persistenceMode === 'ephemeral_tmp'
+        ? 'Na Vercel sem banco Redis/KV conectado, cada chamada externa pode cair em uma instância Serverless diferente e não aparecer imediatamente no painel. Conecte Upstash Redis ou Vercel KV (plano grátis) nas variáveis KV_REST_API_URL + KV_REST_API_TOKEN (ou UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN) para unificar 100% das chamadas em tempo real.'
+        : kvStatus.configured && !kvStatus.connected && kvStatus.lastError
+          ? `Redis/KV configurado, mas última tentativa retornou: ${kvStatus.lastError}`
+          : null;
+
+    return {
+      runtimeEnvironment: (isVercel ? 'vercel_serverless' : 'node_server') as
+        | 'vercel_serverless'
+        | 'node_server',
+      persistenceMode,
+      persistenceLabel,
+      persistenceWarning,
+      sharedStoreConnected: kvStatus.connected,
+      sharedStoreError: kvStatus.lastError,
+    };
+  }
+
   private loadFromDisk(): PersistentStoreData {
     try {
       if (fs.existsSync(STORE_PATH)) {
+        try {
+          this.lastDiskMtimeMs = fs.statSync(STORE_PATH).mtimeMs;
+        } catch {
+          // ignore stat errors
+        }
         const raw = fs.readFileSync(STORE_PATH, 'utf-8');
         const parsed = JSON.parse(raw) as Partial<PersistentStoreData>;
         const defaults = createDefaultStore();
@@ -684,6 +1008,11 @@ class GatewayStore {
       const tmpPath = `${STORE_PATH}.tmp`;
       fs.writeFileSync(tmpPath, JSON.stringify(this.data, null, 2), 'utf-8');
       fs.renameSync(tmpPath, STORE_PATH);
+      try {
+        this.lastDiskMtimeMs = fs.statSync(STORE_PATH).mtimeMs;
+      } catch {
+        // ignore stat failure
+      }
     } catch (err) {
       console.error('Erro ao salvar estado do gateway:', err);
     }
@@ -933,6 +1262,7 @@ class GatewayStore {
     this.data.telemetryLogs.unshift(log);
     this.data.telemetryLogs = this.data.telemetryLogs.slice(0, 250);
     this.save();
+    this.activityHook?.();
     return log;
   }
 
@@ -1005,28 +1335,8 @@ class GatewayStore {
     if (!params.apiKey.usageBreakdown) {
       params.apiKey.usageBreakdown = createEmptyUsageBreakdown();
     }
-    const ep = params.endpoint.toLowerCase();
-    if (ep.includes('/custom/')) {
-      params.apiKey.usageBreakdown.custom += 1;
-    } else if (ep.includes('/robot')) {
-      params.apiKey.usageBreakdown.robot += 1;
-    } else if (ep.includes('/universal') || ep.includes('/sweep') || ep.includes('/architecture')) {
-      params.apiKey.usageBreakdown.universal += 1;
-    } else if (ep.includes('/search')) {
-      params.apiKey.usageBreakdown.search += 1;
-    } else if (ep.includes('/gps')) {
-      params.apiKey.usageBreakdown.gps += 1;
-    } else if (ep.includes('/photo')) {
-      params.apiKey.usageBreakdown.photo += 1;
-    } else if (ep.includes('/video')) {
-      params.apiKey.usageBreakdown.video += 1;
-    } else if (ep.includes('/audio') || ep.includes('/structures/audio')) {
-      params.apiKey.usageBreakdown.audio += 1;
-    } else if (ep.includes('/ping') || ep === '/ws') {
-      params.apiKey.usageBreakdown.ping += 1;
-    } else {
-      params.apiKey.usageBreakdown.universal += 1;
-    }
+    const bucket = classifyUsageBucket(params.endpoint);
+    params.apiKey.usageBreakdown[bucket] += 1;
 
     this.data.metrics.totalRequests += 1;
     this.data.metrics.totalLatencyMs += params.latencyMs;
@@ -1035,9 +1345,10 @@ class GatewayStore {
 
     const cleanSiteUrl = params.siteUrl || params.apiKey.targetSiteUrl || 'Origem Externa';
     const cleanProjectName = params.projectName || params.apiKey.targetProject || 'Projeto Conectado';
+    const ep = params.endpoint.toLowerCase();
     const inferredChannel: ConnectionChannel =
       params.connectionChannel ||
-      (ep.includes('/custom/')
+      (ep.includes('/custom/') || ep.includes('/chat/completions') || ep.includes('/responses')
         ? 'custom_api'
         : ep.includes('/robot')
           ? 'robot_link'
@@ -1058,19 +1369,30 @@ class GatewayStore {
         activeUsersCount: 1,
         status: 'connected',
         totalRequests: 0,
+        successRequests: 0,
+        errorRequests: 0,
         avgLatencyMs: params.latencyMs,
         lastEndpoint: params.endpoint,
         lastProviderUsed: params.providerUsed,
         lastSeenAt: now,
         firstConnectedAt: now,
         bytesConsumed: 0,
+        bytesIn: 0,
+        bytesOut: 0,
         estimatedTokens: 0,
+        endpointsUsed: {},
+        modalityBreakdown: createEmptyUsageBreakdown(),
       };
       this.data.connectedSites.unshift(site);
     }
 
     const prevTotal = site.totalRequests;
     site.totalRequests += 1;
+    if (params.statusCode < 400) {
+      site.successRequests = (site.successRequests ?? 0) + 1;
+    } else {
+      site.errorRequests = (site.errorRequests ?? 0) + 1;
+    }
     site.avgLatencyMs = Math.round((site.avgLatencyMs * prevTotal + params.latencyMs) / site.totalRequests);
     site.status = 'connected';
     site.lastEndpoint = params.endpoint;
@@ -1084,8 +1406,14 @@ class GatewayStore {
     if (params.queryPreview) {
       site.lastQueryPreview = params.queryPreview.slice(0, 180);
     }
+    site.bytesIn = (site.bytesIn ?? 0) + reqBytes;
+    site.bytesOut = (site.bytesOut ?? 0) + resBytes;
     site.bytesConsumed = (site.bytesConsumed ?? 0) + reqBytes + resBytes;
     site.estimatedTokens = (site.estimatedTokens ?? 0) + tokens;
+    if (!site.endpointsUsed) site.endpointsUsed = {};
+    site.endpointsUsed[params.endpoint] = (site.endpointsUsed[params.endpoint] ?? 0) + 1;
+    if (!site.modalityBreakdown) site.modalityBreakdown = createEmptyUsageBreakdown();
+    site.modalityBreakdown[bucket] += 1;
 
     const cleanUserId = params.userId || 'anon-client';
     let user = this.data.activeUsers.find(
@@ -1166,6 +1494,7 @@ class GatewayStore {
     this.data.telemetryLogs = this.data.telemetryLogs.slice(0, 250);
 
     this.save();
+    this.activityHook?.();
     return { site, user, log };
   }
 }
