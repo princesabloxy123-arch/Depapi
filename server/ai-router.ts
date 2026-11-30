@@ -742,27 +742,52 @@ export async function executeAudioTranscription(params: {
   if (!ai) {
     throw new Error('GEMINI_API_KEY não configurada para transcrição.');
   }
-  const response = await ai.models.generateContent({
-    model: 'gemini-3.5-transcribe',
-    contents: {
-      parts: [
-        {
-          inlineData: {
-            mimeType: params.mimeType || 'audio/webm',
-            data: params.audioBase64,
+  try {
+    const response = await ai.models.generateContent({
+      model: 'gemini-3.5-transcribe',
+      contents: {
+        parts: [
+          {
+            inlineData: {
+              mimeType: params.mimeType || 'audio/webm',
+              data: params.audioBase64,
+            },
           },
-        },
-        { text: params.prompt || 'Transcreva este áudio com fidelidade em português.' },
-      ],
-    },
-  });
-  updateProviderTelemetry('gemini-transcribe-audio', 'online', Date.now() - start, true);
-  return {
-    transcript: (response.text ?? '').trim(),
-    providerUsed: 'Gemini 3.5 Transcribe',
-    modelUsed: 'gemini-3.5-transcribe',
-    latencyMs: Date.now() - start,
-  };
+          { text: params.prompt || 'Transcreva este áudio com fidelidade em português.' },
+        ],
+      },
+    });
+    updateProviderTelemetry('gemini-transcribe-audio', 'online', Date.now() - start, true);
+    return {
+      transcript: (response.text ?? '').trim(),
+      providerUsed: 'Gemini 3.5 Transcribe',
+      modelUsed: 'gemini-3.5-transcribe',
+      latencyMs: Date.now() - start,
+    };
+  } catch (err) {
+    if (isQuotaOrRateError(err)) markQuotaBlocked('gemini-transcribe-audio');
+    const fallbackRes = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: {
+        parts: [
+          {
+            inlineData: {
+              mimeType: params.mimeType || 'audio/webm',
+              data: params.audioBase64,
+            },
+          },
+          { text: params.prompt || 'Transcreva este áudio com fidelidade em português.' },
+        ],
+      },
+    });
+    updateProviderTelemetry('gemini-hydrogen-primary', 'online', Date.now() - start, true, true);
+    return {
+      transcript: (fallbackRes.text ?? '').trim(),
+      providerUsed: 'Gemini 4 Hydrogen (Backup Transcrição)',
+      modelUsed: 'gemini-4-hydrogen',
+      latencyMs: Date.now() - start,
+    };
+  }
 }
 
 export async function executeRealSearch(params: {
@@ -816,6 +841,26 @@ export async function executeRealSearch(params: {
       }
       if (!state.optimizer.autoFailoverQuotaShield) throw err;
       failoverTriggered = true;
+      try {
+        const liteSearch = await ai.models.generateContent({
+          model: 'gemini-3.1-flash-lite',
+          contents: `Pesquise em tempo real e responda em português de forma clara e objetiva: ${params.query}`,
+          config: { tools: [{ googleSearch: {} }] },
+        });
+        text = (liteSearch.text ?? '').trim();
+        const chunks = liteSearch.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+        sources = chunks
+          .map((c) => c.web)
+          .filter((w): w is { uri: string; title: string } => Boolean(w?.uri))
+          .map((w) => ({ title: w.title || w.uri, uri: w.uri }));
+        if (text) {
+          providerUsed = 'Gemini 3.1 Flash Lite + Pesquisa Real (Reserva Grátis)';
+          modelUsed = 'gemini-3.1-flash-lite [googleSearch]';
+          updateProviderTelemetry('gemini-flash-lite-backup', 'online', Date.now() - start, true, true);
+        }
+      } catch {
+        updateProviderTelemetry('gemini-flash-lite-backup', 'quota_blocked', null, false, true);
+      }
     }
   } else if (forceBlock) {
     markQuotaBlocked('gemini-hydrogen-search');
@@ -950,6 +995,37 @@ export async function executeGoogleGps(params: {
       }
       if (!state.optimizer.autoFailoverQuotaShield) throw err;
       failoverTriggered = true;
+      try {
+        const liteGps = await ai.models.generateContent({
+          model: 'gemini-3.1-flash-lite',
+          contents: `Atue como guia GPS padrão Google em português. Responda com locais exatos, distâncias ou orientações de rota para: ${params.query}`,
+          config: {
+            tools: [{ googleMaps: {} }],
+            ...(lat !== undefined && lng !== undefined
+              ? {
+                  toolConfig: {
+                    retrievalConfig: {
+                      latLng: { latitude: lat, longitude: lng },
+                    },
+                  },
+                }
+              : {}),
+          },
+        });
+        text = (liteGps.text ?? '').trim();
+        const chunks = liteGps.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+        gpsLocations = chunks
+          .map((c) => c.maps)
+          .filter((m): m is NonNullable<typeof m> => Boolean(m?.uri))
+          .map((m) => ({ title: m.title || 'Local no Google Maps', uri: m.uri! }));
+        if (text) {
+          providerUsed = 'Gemini 3.1 Flash Lite + GPS Google (Reserva Grátis)';
+          modelUsed = 'gemini-3.1-flash-lite [googleMaps]';
+          updateProviderTelemetry('gemini-flash-lite-backup', 'online', Date.now() - start, true, true);
+        }
+      } catch {
+        updateProviderTelemetry('gemini-flash-lite-backup', 'quota_blocked', null, false, true);
+      }
     }
   } else if (forceBlock) {
     markQuotaBlocked('gemini-hydrogen-google-gps');
@@ -1065,6 +1141,34 @@ export async function executePhotoAi(params: {
       else updateProviderTelemetry('gemini-hydrogen-vision', 'degraded', Date.now() - start);
       if (!state.optimizer.autoFailoverQuotaShield) throw err;
       failoverTriggered = true;
+      try {
+        const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
+        if (params.imageBase64) {
+          parts.push({
+            inlineData: {
+              mimeType: params.mimeType || 'image/jpeg',
+              data: params.imageBase64,
+            },
+          });
+        }
+        parts.push({
+          text: params.imageBase64
+            ? `Analise esta foto em detalhes em português conforme solicitado: ${params.prompt}`
+            : `Descreva visualmente e contextualize em português o que buscar ou fotografar sobre: ${params.prompt}`,
+        });
+        const liteVision = await ai.models.generateContent({
+          model: 'gemini-3.1-flash-lite',
+          contents: { parts },
+        });
+        text = (liteVision.text ?? '').trim();
+        if (text) {
+          providerUsed = 'Gemini 3.1 Flash Lite Visão (Reserva Grátis)';
+          modelUsed = 'gemini-3.1-flash-lite [vision]';
+          updateProviderTelemetry('gemini-flash-lite-backup', 'online', Date.now() - start, true, true);
+        }
+      } catch {
+        updateProviderTelemetry('gemini-flash-lite-backup', 'quota_blocked', null, false, true);
+      }
     }
   } else {
     if (forceBlock) markQuotaBlocked('gemini-hydrogen-vision');
@@ -1157,6 +1261,21 @@ export async function executeVideoAi(params: {
       else updateProviderTelemetry('gemini-hydrogen-video-intel', 'degraded', Date.now() - start);
       if (!state.optimizer.autoFailoverQuotaShield) throw err;
       failoverTriggered = true;
+      try {
+        const liteVideo = await ai.models.generateContent({
+          model: 'gemini-3.1-flash-lite',
+          contents: `Crie um resumo audiovisual e roteiro objetivo em português sobre este tema de vídeo: ${params.prompt}`,
+          config: { tools: [{ googleSearch: {} }] },
+        });
+        text = (liteVideo.text ?? '').trim();
+        if (text) {
+          providerUsed = 'Gemini 3.1 Flash Lite Vídeo (Reserva Grátis)';
+          modelUsed = 'gemini-3.1-flash-lite [video-intel]';
+          updateProviderTelemetry('gemini-flash-lite-backup', 'online', Date.now() - start, true, true);
+        }
+      } catch {
+        updateProviderTelemetry('gemini-flash-lite-backup', 'quota_blocked', null, false, true);
+      }
     }
   } else {
     if (forceBlock) markQuotaBlocked('gemini-hydrogen-video-intel');

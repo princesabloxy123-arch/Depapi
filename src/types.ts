@@ -157,6 +157,8 @@ export interface AdminDashboardState {
   encryptedVault?: string;
   fixedEndpoints: {
     baseUrl: string;
+    robotUniversalLink: string;
+    architectureManifest: string;
     unifiedGateway: string;
     universalRealtime: string;
     audioSynthesize: string;

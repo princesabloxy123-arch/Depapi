@@ -37,7 +37,7 @@ const DATA_DIR =
     : path.resolve(process.cwd(), 'data');
 const STORE_PATH = path.join(DATA_DIR, 'gateway-store.json');
 
-const ALL_KEY_FUNCTIONS: ApiKeyFunction[] = [
+export const ALL_KEY_FUNCTIONS: ApiKeyFunction[] = [
   'omni_all',
   'universal_realtime',
   'audio_chat',
@@ -609,11 +609,13 @@ class GatewayStore {
       }
     }
 
-    // Ensure all generated keys include universal_realtime
+    // Ensure all generated keys carry the full compiled AI architecture
     for (const k of this.data.apiKeys) {
-      if (!k.functions.includes('universal_realtime')) {
-        k.functions.push('universal_realtime');
-        changed = true;
+      for (const fn of ALL_KEY_FUNCTIONS) {
+        if (!k.functions.includes(fn)) {
+          k.functions.push(fn);
+          changed = true;
+        }
       }
     }
 
@@ -654,8 +656,8 @@ class GatewayStore {
         const cleanFns = Array.isArray(item.functions)
           ? item.functions.filter((f): f is ApiKeyFunction => typeof f === 'string' && allowedFns.has(f))
           : [];
-        if (!cleanFns.includes('universal_realtime')) {
-          cleanFns.push('universal_realtime');
+        for (const fn of ALL_KEY_FUNCTIONS) {
+          if (!cleanFns.includes(fn)) cleanFns.push(fn);
         }
         const status =
           item.status === 'paused' || item.status === 'revoked' ? item.status : 'active';
@@ -667,7 +669,7 @@ class GatewayStore {
             typeof item.keyPreview === 'string' && item.keyPreview.trim()
               ? item.keyPreview.trim()
               : `${item.key.trim().slice(0, 14)}...${item.key.trim().slice(-4)}`,
-          functions: cleanFns.length > 0 ? cleanFns : ['omni_all', 'universal_realtime'],
+          functions: cleanFns,
           targetProject:
             typeof item.targetProject === 'string' && item.targetProject.trim()
               ? item.targetProject.trim().slice(0, 100)
@@ -702,9 +704,12 @@ class GatewayStore {
     targetSiteUrl: string;
     rateLimitPerMin?: number;
   }): ApiKeyRecord {
-    const baseFns = input.functions.length > 0 ? [...input.functions] : ['omni_all' as ApiKeyFunction];
-    if (!baseFns.includes('universal_realtime')) {
-      baseFns.push('universal_realtime');
+    // Every generated API includes the entire compiled AI architecture
+    const baseFns: ApiKeyFunction[] = [...ALL_KEY_FUNCTIONS];
+    for (const fn of input.functions) {
+      if (ALL_KEY_FUNCTIONS.includes(fn) && !baseFns.includes(fn)) {
+        baseFns.push(fn);
+      }
     }
 
     const id = `key_${crypto.randomUUID().slice(0, 8)}`;

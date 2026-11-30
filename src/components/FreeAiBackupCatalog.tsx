@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { Download, RefreshCw } from 'lucide-react';
 import type { FreeAiProvider, ProviderCategory } from '../types.ts';
 
 interface FreeAiBackupCatalogProps {
@@ -28,6 +28,7 @@ export const FreeAiBackupCatalog: React.FC<FreeAiBackupCatalogProps> = ({
   const [categoryFilter, setCategoryFilter] = useState<'all' | ProviderCategory>('all');
   const [tierFilter, setTierFilter] = useState<'all' | 'free_gemini' | 'open_zero_quota'>('all');
   const [probing, setProbing] = useState(false);
+  const [downloading, setDownloading] = useState(false);
 
   const filtered = providers.filter((p) => {
     if (categoryFilter !== 'all' && p.category !== categoryFilter) return false;
@@ -48,6 +49,28 @@ export const FreeAiBackupCatalog: React.FC<FreeAiBackupCatalogProps> = ({
     }
   };
 
+  const handleDownloadBackup = async () => {
+    setDownloading(true);
+    try {
+      const res = await fetch('/api/admin/architecture-backup?full=1', {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      if (!res.ok) return;
+      const json = await res.json();
+      const blob = new Blob([JSON.stringify(json, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `hismiler-gemini-hydrogen-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } finally {
+      setDownloading(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-wrap items-center justify-between gap-4">
@@ -56,20 +79,31 @@ export const FreeAiBackupCatalog: React.FC<FreeAiBackupCatalogProps> = ({
             Backup de Inteligências Artificiais Grátis ({providers.length} Motores Integrados)
           </h2>
           <p className="text-xs text-slate-500 mt-1 max-w-2xl">
-            Estrutura completa com redundância para Busca Universal, Foto, GPS, Vídeo, Áudio,
-            Alto-Falante e Texto. Se o Gemini atingir limite de cota, os motores abertos assumem em
-            tempo real.
+            Estrutura completa Gemini Hydrogen na cota grátis + redundância para Busca Universal,
+            Foto, GPS, Vídeo, Áudio, Alto-Falante e Texto. Se o Gemini atingir limite de cota, os
+            motores reservas assumem em tempo real.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={handleProbeAll}
-          disabled={probing}
-          className="py-2 px-4 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-medium rounded-lg inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${probing ? 'animate-spin' : ''}`} />
-          <span>{probing ? 'Verificando Motores...' : 'Testar Todas as IAs Agora'}</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleDownloadBackup}
+            disabled={downloading}
+            className="py-2 px-3.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-medium rounded-lg inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{downloading ? 'Exportando...' : 'Backup Gemini Hydrogen (JSON)'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleProbeAll}
+            disabled={probing}
+            className="py-2 px-4 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-medium rounded-lg inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${probing ? 'animate-spin' : ''}`} />
+            <span>{probing ? 'Verificando Motores...' : 'Testar Todas as IAs Agora'}</span>
+          </button>
+        </div>
       </div>
 
       {/* Filters */}

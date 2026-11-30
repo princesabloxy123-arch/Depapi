@@ -1,5 +1,19 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Cloud, Code2, Copy, Key, Lock, Plus, ShieldAlert, Trash2, Unlock, X } from 'lucide-react';
+import {
+  Bot,
+  Check,
+  Cloud,
+  Code2,
+  Copy,
+  Download,
+  Key,
+  Lock,
+  Plus,
+  ShieldAlert,
+  Trash2,
+  Unlock,
+  X,
+} from 'lucide-react';
 import type { AdminDashboardState, ApiKeyFunction, ApiKeyRecord, ApiKeyStatus } from '../types.ts';
 
 interface ApiGeneratorPanelProps {
@@ -78,11 +92,11 @@ export const ApiGeneratorPanel: React.FC<ApiGeneratorPanelProps> = ({
   const [targetProject, setTargetProject] = useState('');
   const [targetSiteUrl, setTargetSiteUrl] = useState('');
   const [rateLimit, setRateLimit] = useState(120);
-  const [selectedFns, setSelectedFns] = useState<ApiKeyFunction[]>([
-    'universal_realtime',
-    'omni_all',
-  ]);
+  const [selectedFns, setSelectedFns] = useState<ApiKeyFunction[]>(
+    FUNCTION_OPTIONS.map((f) => f.id)
+  );
   const [creating, setCreating] = useState(false);
+  const [downloadingBackup, setDownloadingBackup] = useState(false);
   const [busyKeyId, setBusyKeyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -121,6 +135,28 @@ export const ApiGeneratorPanel: React.FC<ApiGeneratorPanelProps> = ({
     setSelectedFns((prev) =>
       prev.includes(fn) ? prev.filter((item) => item !== fn) : [...prev, fn]
     );
+  };
+
+  const handleDownloadArchitectureBackup = async () => {
+    setDownloadingBackup(true);
+    try {
+      const res = await fetch('/api/admin/architecture-backup?full=1', {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      if (!res.ok) return;
+      const json = await res.json();
+      const blob = new Blob([JSON.stringify(json, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `hismiler-gemini-hydrogen-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } finally {
+      setDownloadingBackup(false);
+    }
   };
 
   const handleCreateKey = async (e: React.FormEvent) => {
@@ -322,18 +358,42 @@ if (dados.audioBase64) {
     <div className="space-y-8">
       {/* Fixed Gateway Endpoints (no auto-seeded key) */}
       <section className="bg-white border border-slate-200 rounded-xl p-6">
-        <div className="mb-5">
-          <h2 className="text-base font-semibold text-slate-900">
-            Endpoints Fixos do Gateway Universal (Suas APIs Geradas Operam Aqui)
-          </h2>
-          <p className="text-xs text-slate-500 mt-1 max-w-3xl">
-            Nenhuma chave automática é criada sem sua ordem. Somente as APIs que você gerar abaixo
-            ficam fixas na tela, com Busca Universal em Tempo Real (Foto, GPS, Vídeo, Áudio/Alto-Falante e Texto) e controles manuais de ativar ou apagar.
-          </p>
+        <div className="flex flex-wrap items-start justify-between gap-4 mb-5">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">
+              Arquitetura do Robô & Endpoints Fixos (Gemini Hydrogen Cota Grátis + Backup Completo)
+            </h2>
+            <p className="text-xs text-slate-500 mt-1 max-w-3xl">
+              Toda API gerada já sai compilada com todas as inteligências da plataforma (Gemini 4 Hydrogen,
+              Gemini 3.1 Flash Lite, 1.080+ estruturas de voz, Foto, GPS, Vídeo, Busca Real e backup gratuito
+              sem cota). O link do robô abaixo carrega toda essa arquitetura pronta para uso externo.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={downloadingBackup}
+            onClick={handleDownloadArchitectureBackup}
+            className="py-2 px-3.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-medium rounded-lg inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>
+              {downloadingBackup
+                ? 'Gerando Backup...'
+                : 'Baixar Backup Gemini Hydrogen (JSON)'}
+            </span>
+          </button>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
           {[
+            {
+              label: 'Link do Robô (Arquitetura Completa Dentro)',
+              url: dashboard.fixedEndpoints.robotUniversalLink,
+            },
+            {
+              label: 'Manifesto JSON da Arquitetura Compilada',
+              url: dashboard.fixedEndpoints.architectureManifest,
+            },
             {
               label: 'Busca Universal Tempo Real (Tudo Junto)',
               url: dashboard.fixedEndpoints.universalRealtime,
@@ -409,8 +469,9 @@ if (dados.audioBase64) {
             </h2>
           </div>
           <p className="text-xs text-slate-500">
-            Todas as chaves geradas já nascem com a Busca Universal em Tempo Real e ficam salvas na
-            sua lista até você apagar manualmente.
+            Todas as chaves geradas incluem automaticamente todas as inteligências compiladas (9/9
+            módulos + Gemini Hydrogen cota grátis + 22+ motores abertos + 1.080+ vozes) e ficam fixas
+            até exclusão com senha.
           </p>
 
           <div>
@@ -454,9 +515,18 @@ if (dados.audioBase64) {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-2">
-              Motores da Estrutura de Inteligências Artificiais
-            </label>
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <label className="block text-xs font-medium text-slate-700">
+                Arquitetura Compilada ({selectedFns.length}/{FUNCTION_OPTIONS.length} Módulos Ativos)
+              </label>
+              <button
+                type="button"
+                onClick={() => setSelectedFns(FUNCTION_OPTIONS.map((f) => f.id))}
+                className="text-[11px] font-medium text-blue-600 hover:underline cursor-pointer"
+              >
+                Marcar Todas
+              </button>
+            </div>
             <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
               {FUNCTION_OPTIONS.map((fn) => {
                 const checked = selectedFns.includes(fn.id);
@@ -599,6 +669,44 @@ if (dados.audioBase64) {
             </p>
 
             <div className="space-y-3">
+              {/* Robot Full-Architecture Link */}
+              <div className="border border-emerald-200 rounded-lg p-3.5 bg-emerald-50/50 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+                    <Bot className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <span>Link do Robô (Toda Arquitetura Gemini Hydrogen &amp; Backups Dentro)</span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!activeSnippetKey}
+                    onClick={() =>
+                      activeSnippetKey &&
+                      copyText(
+                        `${dashboard.fixedEndpoints.robotUniversalLink}?apiKey=${encodeURIComponent(activeSnippetKey.key)}&full=1`,
+                        'robot-full-link'
+                      )
+                    }
+                    className="py-1.5 px-3 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-medium rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {copiedId === 'robot-full-link' ? (
+                      <Check className="w-3.5 h-3.5" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {copiedId === 'robot-full-link'
+                        ? 'Link do Robô Copiado'
+                        : 'Copiar Link Completo'}
+                    </span>
+                  </button>
+                </div>
+                <div className="text-[11px] font-mono text-slate-700 truncate">
+                  {activeSnippetKey
+                    ? `${dashboard.fixedEndpoints.robotUniversalLink}?apiKey=${activeSnippetKey.key}&full=1`
+                    : 'Gere uma chave ao lado para gerar o Link do Robô com toda a arquitetura dentro'}
+                </div>
+              </div>
+
               {/* API_KEY */}
               <div className="border border-slate-200 rounded-lg p-3.5 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0 flex-1">
@@ -817,7 +925,12 @@ if (dados.audioBase64) {
                         <div className="font-mono text-[11px] text-slate-500">{k.targetSiteUrl}</div>
                       </td>
                       <td className="py-3 px-4 text-xs text-slate-600 max-w-xs">
-                        {k.functions.join(' · ')}
+                        <div className="font-medium text-slate-800">
+                          Arquitetura Completa ({k.functions.length}/9 módulos · {dashboard.providers.length} IAs · 1.080+ Vozes)
+                        </div>
+                        <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                          {k.functions.join(' · ')}
+                        </div>
                       </td>
                       <td className="py-3 px-4 text-xs font-medium">
                         {k.status === 'active' && <span className="text-emerald-700">Ativa</span>}
@@ -829,6 +942,18 @@ if (dados.audioBase64) {
                       </td>
                       <td className="py-3 px-6 text-right">
                         <div className="inline-flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              copyText(
+                                `${dashboard.fixedEndpoints.robotUniversalLink}?apiKey=${encodeURIComponent(k.key)}&full=1`,
+                                `link-${k.id}`
+                              )
+                            }
+                            className="py-1 px-2.5 text-xs font-medium text-blue-700 border border-blue-200 bg-blue-50 rounded-md hover:bg-blue-100 cursor-pointer whitespace-nowrap"
+                          >
+                            {copiedId === `link-${k.id}` ? 'Link Copiado' : 'Copiar Link Robô'}
+                          </button>
                           <button
                             type="button"
                             onClick={() => setSnippetKeyId(k.id)}

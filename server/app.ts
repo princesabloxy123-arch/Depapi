@@ -13,6 +13,7 @@ import {
   getCacheSize,
   runLiveDiagnosticProbes,
 } from './ai-router.ts';
+import { buildCompiledArchitectureManifest } from './architecture-manifest.ts';
 import { queryAudioStructures } from './audio-structures.ts';
 import {
   decryptKeysVault,
@@ -25,7 +26,7 @@ import {
   verifyEnvPasscode,
   verifyPasscodeConstantTime,
 } from './auth.ts';
-import { gatewayStore } from './store.ts';
+import { ALL_KEY_FUNCTIONS, gatewayStore } from './store.ts';
 import type {
   AdminDashboardState,
   ApiKeyFunction,
@@ -128,6 +129,8 @@ export function buildDashboardState(req?: Request, hooks?: GatewayAppHooks): Adm
     encryptedVault: encryptKeysVault(state.apiKeys),
     fixedEndpoints: {
       baseUrl,
+      robotUniversalLink: `${baseUrl}/api/v1/robot`,
+      architectureManifest: `${baseUrl}/api/v1/architecture`,
       unifiedGateway: `${baseUrl}/api/v1/gateway`,
       universalRealtime: `${baseUrl}/api/v1/universal`,
       audioSynthesize: `${baseUrl}/api/v1/audio/synthesize`,
@@ -396,7 +399,7 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
 
     const created = gatewayStore.createApiKey({
       name,
-      functions: functions.length > 0 ? functions : ['omni_all', 'universal_realtime'],
+      functions: functions.length > 0 ? functions : [...ALL_KEY_FUNCTIONS],
       targetProject,
       targetSiteUrl,
       rateLimitPerMin,
@@ -539,6 +542,15 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
       limit: Number(req.query.limit) || 24,
     });
     res.json(result);
+  });
+
+  app.get('/api/admin/architecture-backup', requireAdminAuth, (req, res) => {
+    const baseUrl = resolveBaseUrl(req);
+    const includeFullAudio = req.query.full !== '0';
+    const manifest = buildCompiledArchitectureManifest(baseUrl, {
+      includeAllAudioStructures: includeFullAudio,
+    });
+    res.json(manifest);
   });
 
   // PUBLIC FIXED PLATFORM GATEWAY ROUTES (/api/v1/*)
@@ -1121,6 +1133,155 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
         ok: false,
         error: 'GPS_ERROR',
         message: err instanceof Error ? err.message : 'Erro no serviço de GPS.',
+      });
+    }
+  });
+
+  app.get('/api/v1/architecture', (req, res) => {
+    const apiKey = authenticateGatewayRequest(req, res, 'universal_realtime');
+    if (!apiKey) return;
+
+    const ctx = extractCallerContext(req, apiKey);
+    const baseUrl = resolveBaseUrl(req);
+    const includeFull = req.query.full === '1';
+    const manifest = buildCompiledArchitectureManifest(baseUrl, {
+      includeAllAudioStructures: includeFull,
+    });
+
+    const recorded = gatewayStore.recordConnectionActivity({
+      apiKey,
+      projectName: ctx.projectName,
+      siteUrl: ctx.siteUrl,
+      userId: ctx.userId,
+      displayName: ctx.displayName,
+      endpoint: '/api/v1/architecture',
+      capability: 'Arquitetura Gemini Hydrogen Completa',
+      providerUsed: 'Hismiler Robot Architecture Mesh',
+      failoverTriggered: false,
+      cacheHit: false,
+      latencyMs: 2,
+      statusCode: 200,
+      message: `Backup da arquitetura compilada carregado (${manifest.totalCompiledProviders} motores)`,
+    });
+    broadcast({
+      type: 'telemetry:event',
+      payload: { ...recorded, dashboard: buildDashboardState(req, hooks) },
+    });
+
+    res.json({
+      ok: true,
+      keyName: apiKey.name,
+      functions: apiKey.functions,
+      architecture: manifest,
+    });
+  });
+
+  app.all('/api/v1/robot', async (req, res) => {
+    if (req.method !== 'GET' && req.method !== 'POST') {
+      res.status(405).json({ error: 'METHOD_NOT_ALLOWED' });
+      return;
+    }
+
+    const apiKey = authenticateGatewayRequest(req, res, 'universal_realtime');
+    if (!apiKey) return;
+
+    const ctx = extractCallerContext(req, apiKey);
+    const baseUrl = resolveBaseUrl(req);
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const queryText =
+      (typeof body.prompt === 'string' && body.prompt.trim()) ||
+      (typeof body.query === 'string' && body.query.trim()) ||
+      (typeof req.query.prompt === 'string' && req.query.prompt.trim()) ||
+      (typeof req.query.query === 'string' && req.query.query.trim()) ||
+      '';
+
+    const includeFull = req.query.full === '1' || body.fullArchitecture === true;
+    const architecture = buildCompiledArchitectureManifest(baseUrl, {
+      includeAllAudioStructures: includeFull,
+    });
+
+    if (!queryText) {
+      const recorded = gatewayStore.recordConnectionActivity({
+        apiKey,
+        projectName: ctx.projectName,
+        siteUrl: ctx.siteUrl,
+        userId: ctx.userId,
+        displayName: ctx.displayName,
+        endpoint: '/api/v1/robot',
+        capability: 'Link Robô Arquitetura Completa',
+        providerUsed: 'Gemini Hydrogen Robot + Malha Gratuita',
+        failoverTriggered: false,
+        cacheHit: false,
+        latencyMs: 2,
+        statusCode: 200,
+        message: `Link do Robô acessado com ${architecture.totalCompiledProviders} IAs compiladas`,
+      });
+      broadcast({
+        type: 'telemetry:event',
+        payload: { ...recorded, dashboard: buildDashboardState(req, hooks) },
+      });
+
+      res.json({
+        ok: true,
+        robot: 'Hismiler AI Mesh Robot',
+        keyName: apiKey.name,
+        functions: apiKey.functions,
+        message:
+          'Link do Robô ativo com toda a arquitetura Gemini Hydrogen na cota grátis + 22 motores gratuitos e 1.080+ estruturas de áudio.',
+        usage: 'Envie POST (ou GET com ?prompt=sua+pergunta) neste mesmo link para executar busca universal, foto, vídeo, GPS, áudio e texto.',
+        architecture,
+      });
+      return;
+    }
+
+    try {
+      const result = await executeUniversalRealtimeSearch({
+        query: queryText,
+        latitude: typeof body.latitude === 'number' ? body.latitude : undefined,
+        longitude: typeof body.longitude === 'number' ? body.longitude : undefined,
+        imageBase64: typeof body.imageBase64 === 'string' ? body.imageBase64 : undefined,
+        mimeType: typeof body.mimeType === 'string' ? body.mimeType : undefined,
+        includeAudioResponse: body.includeAudio !== false && req.query.audio !== '0',
+        speakerBoost: body.speakerBoost !== false,
+        structureId:
+          (typeof body.structureId === 'string' && body.structureId) ||
+          (typeof req.query.structureId === 'string' && req.query.structureId) ||
+          'AUD-0001',
+      });
+
+      const recorded = gatewayStore.recordConnectionActivity({
+        apiKey,
+        projectName: ctx.projectName,
+        siteUrl: ctx.siteUrl,
+        userId: ctx.userId,
+        displayName: ctx.displayName,
+        endpoint: '/api/v1/robot',
+        capability: 'Robô Universal (Arquitetura Completa)',
+        providerUsed: result.providerUsed,
+        failoverTriggered: result.failoverTriggered,
+        cacheHit: result.cacheHit,
+        latencyMs: result.latencyMs,
+        statusCode: 200,
+        message: `${result.enginesQueried?.length ?? 1} motores executados via Link do Robô`,
+      });
+      broadcast({
+        type: 'telemetry:event',
+        payload: { ...recorded, dashboard: buildDashboardState(req, hooks) },
+      });
+
+      res.json({
+        ok: true,
+        robot: 'Hismiler AI Mesh Robot',
+        keyName: apiKey.name,
+        functions: apiKey.functions,
+        ...result,
+        architecture,
+      });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: 'ROBOT_EXECUTION_ERROR',
+        message: err instanceof Error ? err.message : 'Erro ao executar o robô.',
       });
     }
   });
