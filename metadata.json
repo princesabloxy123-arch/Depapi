@@ -1,0 +1,6 @@
+{
+  "name": "Hismiler AI Mesh — Plataforma de API & Inteligências Grátis",
+  "description": "Plataforma central de API fixa, gerador de chaves, backup automático de inteligências artificiais grátis (Gemini Hydrogen, Áudio Conversacional 1000+ estruturas, Pesquisa Real e GPS Google), diagnóstico e monitoramento em tempo real.",
+  "requestFramePermissions": ["microphone", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
