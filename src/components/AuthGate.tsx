@@ -4,7 +4,7 @@ import { KeyRound, Lock, ShieldCheck, ArrowRight } from 'lucide-react';
 interface AuthGateProps {
   mode: 'claim' | 'login';
   source: 'env' | 'claimed' | 'unclaimed';
-  onAuthenticated: (token: string) => void;
+  onAuthenticated: (token: string, passcode: string) => void;
 }
 
 export const AuthGate: React.FC<AuthGateProps> = ({ mode, source, onAuthenticated }) => {
@@ -49,7 +49,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ mode, source, onAuthenticate
         setError(data.message || `Falha na verificação da senha (HTTP ${res.status}).`);
         return;
       }
-      onAuthenticated(data.token);
+      onAuthenticated(data.token, passcode.trim());
     } catch {
       setError('Não foi possível alcançar o servidor do gateway. Verifique sua conexão ou o deploy da API.');
     } finally {

@@ -640,17 +640,51 @@ class GatewayStore {
   }
 
   public restoreVaultKeys(vaultKeys: ApiKeyRecord[]): number {
+    const allowedFns = new Set<ApiKeyFunction>(ALL_KEY_FUNCTIONS);
     let restoredCount = 0;
     for (const item of vaultKeys) {
-      if (!item || typeof item.key !== 'string' || item.isFixedStandard) continue;
+      if (!item || typeof item !== 'object') continue;
+      if (typeof item.id !== 'string' || !item.id.trim()) continue;
+      if (typeof item.key !== 'string' || !item.key.trim()) continue;
+      if (typeof item.name !== 'string' || !item.name.trim()) continue;
+      if (item.isFixedStandard) continue;
       if (this.data.revokedKeyIds.includes(item.id)) continue;
+
       if (!this.data.apiKeys.some((k) => k.id === item.id || k.key === item.key)) {
+        const cleanFns = Array.isArray(item.functions)
+          ? item.functions.filter((f): f is ApiKeyFunction => typeof f === 'string' && allowedFns.has(f))
+          : [];
+        if (!cleanFns.includes('universal_realtime')) {
+          cleanFns.push('universal_realtime');
+        }
+        const status =
+          item.status === 'paused' || item.status === 'revoked' ? item.status : 'active';
         this.data.apiKeys.push({
-          ...item,
+          id: item.id.trim().slice(0, 64),
+          name: item.name.trim().slice(0, 100),
+          key: item.key.trim(),
+          keyPreview:
+            typeof item.keyPreview === 'string' && item.keyPreview.trim()
+              ? item.keyPreview.trim()
+              : `${item.key.trim().slice(0, 14)}...${item.key.trim().slice(-4)}`,
+          functions: cleanFns.length > 0 ? cleanFns : ['omni_all', 'universal_realtime'],
+          targetProject:
+            typeof item.targetProject === 'string' && item.targetProject.trim()
+              ? item.targetProject.trim().slice(0, 100)
+              : 'Projeto Externo',
+          targetSiteUrl:
+            typeof item.targetSiteUrl === 'string' && item.targetSiteUrl.trim()
+              ? item.targetSiteUrl.trim().slice(0, 200)
+              : 'https://app-externo.local',
+          status,
           isFixedStandard: false,
-          functions: item.functions.includes('universal_realtime')
-            ? item.functions
-            : [...item.functions, 'universal_realtime'],
+          rateLimitPerMin: Math.min(2000, Math.max(10, Number(item.rateLimitPerMin) || 120)),
+          requestCount: Math.max(0, Number(item.requestCount) || 0),
+          createdAt:
+            typeof item.createdAt === 'string' && item.createdAt.trim()
+              ? item.createdAt
+              : new Date().toISOString(),
+          lastUsedAt: typeof item.lastUsedAt === 'string' ? item.lastUsedAt : null,
         });
         restoredCount += 1;
       }

@@ -21,6 +21,7 @@ import {
   isAdminConfigured,
   requireAdminAuth,
   signAdminToken,
+  verifyAdminPasscode,
   verifyEnvPasscode,
   verifyPasscodeConstantTime,
 } from './auth.ts';
@@ -362,6 +363,19 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
     res.json({ restoredCount, dashboard });
   });
 
+  app.post('/api/admin/keys/restore-keys', requireAdminAuth, (req, res) => {
+    const rawKeys = req.body?.keys;
+    if (!Array.isArray(rawKeys)) {
+      res.status(400).json({ error: 'KEYS_ARRAY_REQUIRED', message: 'Lista de chaves inválida.' });
+      return;
+    }
+    const bounded = rawKeys.slice(0, 100) as ApiKeyRecord[];
+    const restoredCount = gatewayStore.restoreVaultKeys(bounded);
+    const dashboard = buildDashboardState(req, hooks);
+    broadcast({ type: 'dashboard:sync', payload: dashboard });
+    res.json({ restoredCount, dashboard });
+  });
+
   app.post('/api/admin/keys', requireAdminAuth, (req, res) => {
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
     const targetProject = typeof req.body?.targetProject === 'string' ? req.body.targetProject.trim() : '';
@@ -427,6 +441,29 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
   });
 
   app.delete('/api/admin/keys/:id', requireAdminAuth, (req, res) => {
+    const headerPass =
+      typeof req.headers['x-admin-passcode'] === 'string'
+        ? req.headers['x-admin-passcode'].trim()
+        : '';
+    const bodyPass = typeof req.body?.passcode === 'string' ? req.body.passcode.trim() : '';
+    const passcode = bodyPass || headerPass;
+
+    if (!passcode) {
+      res.status(400).json({
+        error: 'PASSCODE_REQUIRED',
+        message: 'Digite a senha administrativa para confirmar e apagar esta chave API.',
+      });
+      return;
+    }
+
+    if (!verifyAdminPasscode(passcode)) {
+      res.status(403).json({
+        error: 'INVALID_PASSCODE',
+        message: 'Senha incorreta. A chave API permanece fixa na plataforma.',
+      });
+      return;
+    }
+
     const deleted = gatewayStore.deleteApiKey(req.params.id);
     if (!deleted) {
       res.status(404).json({ error: 'NOT_FOUND', message: 'Chave não encontrada.' });

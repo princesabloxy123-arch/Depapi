@@ -1,14 +1,15 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Cloud, Code2, Copy, Key, Lock, Plus, Trash2, Unlock } from 'lucide-react';
+import { Check, Cloud, Code2, Copy, Key, Lock, Plus, ShieldAlert, Trash2, Unlock, X } from 'lucide-react';
 import type { AdminDashboardState, ApiKeyFunction, ApiKeyRecord, ApiKeyStatus } from '../types.ts';
 
 interface ApiGeneratorPanelProps {
   dashboard: AdminDashboardState;
   adminToken: string;
   onRefresh: () => Promise<void>;
+  onKeyCreated: (key: ApiKeyRecord) => Promise<void>;
+  onKeyUpdated: (key: ApiKeyRecord) => Promise<void>;
+  onKeyDeleted: (id: string) => Promise<void>;
 }
-
-const VAULT_STORAGE_KEY = 'hismiler_keys_vault_v1';
 
 const FUNCTION_OPTIONS: Array<{ id: ApiKeyFunction; label: string; desc: string }> = [
   {
@@ -69,6 +70,9 @@ export const ApiGeneratorPanel: React.FC<ApiGeneratorPanelProps> = ({
   dashboard,
   adminToken,
   onRefresh,
+  onKeyCreated,
+  onKeyUpdated,
+  onKeyDeleted,
 }) => {
   const [name, setName] = useState('');
   const [targetProject, setTargetProject] = useState('');
@@ -87,6 +91,11 @@ export const ApiGeneratorPanel: React.FC<ApiGeneratorPanelProps> = ({
   const [selectedVercelUrlType, setSelectedVercelUrlType] = useState<'universal' | 'gateway'>('universal');
   const [snippetLang, setSnippetLang] = useState<'fetch' | 'curl' | 'ws'>('fetch');
 
+  const [deleteTargetKey, setDeleteTargetKey] = useState<ApiKeyRecord | null>(null);
+  const [deletePasscode, setDeletePasscode] = useState('');
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
   useEffect(() => {
     if (dashboard.apiKeys.length === 0) {
       if (snippetKeyId) setSnippetKeyId('');
@@ -97,16 +106,6 @@ export const ApiGeneratorPanel: React.FC<ApiGeneratorPanelProps> = ({
       setSnippetKeyId(dashboard.apiKeys[0].id);
     }
   }, [dashboard.apiKeys, snippetKeyId]);
-
-  const persistVaultLocally = (encryptedVault?: string) => {
-    if (typeof encryptedVault === 'string') {
-      try {
-        localStorage.setItem(VAULT_STORAGE_KEY, encryptedVault);
-      } catch {
-        // Ignore storage error
-      }
-    }
-  };
 
   const copyText = async (text: string, id: string) => {
     try {
@@ -151,18 +150,19 @@ export const ApiGeneratorPanel: React.FC<ApiGeneratorPanelProps> = ({
       });
       const data = (await res.json()) as {
         key?: ApiKeyRecord;
-        encryptedVault?: string;
         message?: string;
       };
       if (!res.ok) {
         setError(data.message || 'Erro ao gerar API.');
         return;
       }
-      persistVaultLocally(data.encryptedVault);
+      if (data.key) {
+        await onKeyCreated(data.key);
+        setSnippetKeyId(data.key.id);
+      }
       setName('');
       setTargetProject('');
       setTargetSiteUrl('');
-      if (data.key) setSnippetKeyId(data.key.id);
       await onRefresh();
     } catch {
       setError('Falha de rede ao gerar chave.');
@@ -183,8 +183,10 @@ export const ApiGeneratorPanel: React.FC<ApiGeneratorPanelProps> = ({
         body: JSON.stringify({ status }),
       });
       if (res.ok) {
-        const data = (await res.json()) as { encryptedVault?: string };
-        persistVaultLocally(data.encryptedVault);
+        const data = (await res.json()) as { key?: ApiKeyRecord };
+        if (data.key) {
+          await onKeyUpdated(data.key);
+        }
       }
       await onRefresh();
     } finally {
@@ -192,22 +194,45 @@ export const ApiGeneratorPanel: React.FC<ApiGeneratorPanelProps> = ({
     }
   };
 
-  const handleDeleteKey = async (id: string) => {
-    setBusyKeyId(id);
+  const openDeleteModal = (keyRecord: ApiKeyRecord) => {
+    setDeleteTargetKey(keyRecord);
+    setDeletePasscode('');
+    setDeleteError(null);
+  };
+
+  const handleConfirmDeleteKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deleteTargetKey) return;
+    if (!deletePasscode.trim()) {
+      setDeleteError('Digite a senha administrativa para confirmar a exclusão.');
+      return;
+    }
+
+    setDeleting(true);
+    setDeleteError(null);
     try {
-      const res = await fetch(`/api/admin/keys/${id}`, {
+      const res = await fetch(`/api/admin/keys/${deleteTargetKey.id}`, {
         method: 'DELETE',
         headers: {
+          'Content-Type': 'application/json',
           Authorization: `Bearer ${adminToken}`,
+          'x-admin-passcode': deletePasscode.trim(),
         },
+        body: JSON.stringify({ passcode: deletePasscode.trim() }),
       });
-      if (res.ok) {
-        const data = (await res.json()) as { encryptedVault?: string };
-        persistVaultLocally(data.encryptedVault);
+      const data = (await res.json()) as { deleted?: boolean; message?: string };
+      if (!res.ok || !data.deleted) {
+        setDeleteError(data.message || 'Senha incorreta. A chave permanece fixa na plataforma.');
+        return;
       }
+      await onKeyDeleted(deleteTargetKey.id);
+      setDeleteTargetKey(null);
+      setDeletePasscode('');
       await onRefresh();
+    } catch {
+      setDeleteError('Falha de conexão ao tentar validar a senha no servidor.');
     } finally {
-      setBusyKeyId(null);
+      setDeleting(false);
     }
   };
 
@@ -731,10 +756,11 @@ if (dados.audioBase64) {
         <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              Suas APIs Geradas (Fixas na Tela · Controle Manual)
+              Suas APIs Geradas (Fixas na Tela · Protegidas por Senha)
             </h2>
             <p className="text-xs text-slate-500">
-              Cada chave gerada permanece salva aqui até você decidir pausar, ativar ou apagar manualmente.
+              Todas as chaves geradas ficam fixas e salvas no cofre criptografado. Só podem ser
+              apagadas mediante confirmação da senha administrativa.
             </p>
           </div>
           <span className="text-xs font-mono tabular-nums text-slate-500">
@@ -834,9 +860,9 @@ if (dados.audioBase64) {
                           <button
                             type="button"
                             disabled={isBusy}
-                            onClick={() => handleDeleteKey(k.id)}
+                            onClick={() => openDeleteModal(k)}
                             className="py-1 px-2.5 text-xs font-medium text-red-700 border border-red-200 bg-red-50 rounded-md hover:bg-red-100 disabled:opacity-50 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                            title="Apagar chave manualmente"
+                            title="Apagar chave mediante senha"
                           >
                             <Trash2 className="w-3 h-3" />
                             <span>Apagar</span>
@@ -851,6 +877,99 @@ if (dados.audioBase64) {
           </div>
         )}
       </section>
+
+      {/* Passcode-Protected Delete Modal */}
+      {deleteTargetKey && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-key-modal-title"
+        >
+          <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-lg bg-red-50 border border-red-200 text-red-700 flex items-center justify-center shrink-0">
+                  <ShieldAlert className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3
+                    id="delete-key-modal-title"
+                    className="text-sm font-semibold text-slate-900"
+                  >
+                    Retirar / Apagar Chave API Fixa
+                  </h3>
+                  <p className="text-xs text-slate-500">{deleteTargetKey.name}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setDeleteTargetKey(null);
+                  setDeleteError(null);
+                }}
+                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                aria-label="Fechar"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Esta chave permanece fixa na plataforma e protegida contra exclusão acidental. Para
+              remover definitivamente{' '}
+              <span className="font-mono text-slate-800">{deleteTargetKey.keyPreview}</span>, digite
+              sua senha administrativa:
+            </p>
+
+            <form onSubmit={handleConfirmDeleteKey} className="space-y-3">
+              <div>
+                <label
+                  htmlFor="confirm-delete-passcode"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  Senha de autorização
+                </label>
+                <input
+                  id="confirm-delete-passcode"
+                  type="password"
+                  autoFocus
+                  value={deletePasscode}
+                  onChange={(e) => setDeletePasscode(e.target.value)}
+                  placeholder="Digite a senha para apagar"
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-red-600 focus:border-red-600"
+                />
+              </div>
+
+              {deleteError && (
+                <div className="p-2.5 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg">
+                  {deleteError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeleteTargetKey(null);
+                    setDeleteError(null);
+                  }}
+                  className="py-2 px-3.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={deleting}
+                  className="py-2 px-4 text-xs font-medium text-white bg-red-600 hover:bg-red-700 disabled:opacity-60 rounded-lg cursor-pointer"
+                >
+                  {deleting ? 'Validando senha...' : 'Confirmar e Apagar'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

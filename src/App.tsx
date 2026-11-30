@@ -20,7 +20,8 @@ import { DiagnosticsOptimizerPanel } from './components/DiagnosticsOptimizerPane
 import { FreeAiBackupCatalog } from './components/FreeAiBackupCatalog.tsx';
 import { OverviewAndLiveConnections } from './components/OverviewAndLiveConnections.tsx';
 import { PlaygroundPanel } from './components/PlaygroundPanel.tsx';
-import type { AdminDashboardState } from './types.ts';
+import type { AdminDashboardState, ApiKeyRecord } from './types.ts';
+import { decryptLocalKeysVault, encryptLocalKeysVault } from './utils/vaultCrypto.ts';
 
 type NavTab =
   | 'overview'
@@ -56,9 +57,15 @@ export default function App() {
   const [wsConnected, setWsConnected] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  const VAULT_STORAGE_KEY = 'hismiler_keys_vault_v1';
+  const LEGACY_VAULT_KEY = 'hismiler_keys_vault_v1';
+  const CLIENT_VAULT_KEY = 'hismiler_client_vault_v2';
   const wsRef = useRef<WebSocket | null>(null);
-  const hasTriedVaultRestoreRef = useRef(false);
+  const adminPasscodeRef = useRef<string>('');
+  const vaultKeysRef = useRef<ApiKeyRecord[]>([]);
+  const deletedIdsRef = useRef<string[]>([]);
+  const vaultLoadedRef = useRef(false);
+  const isRestoringRef = useRef(false);
+  const hasTriedLegacyRestoreRef = useRef(false);
 
   const checkAuthStatus = useCallback(async () => {
     try {
@@ -81,15 +88,146 @@ export default function App() {
     void checkAuthStatus();
   }, [checkAuthStatus]);
 
-  const syncVault = useCallback((nextDashboard: AdminDashboardState) => {
-    if (typeof nextDashboard.encryptedVault === 'string') {
+  const persistLocalVault = useCallback(async () => {
+    const passcode = adminPasscodeRef.current;
+    if (!passcode) return;
+    const encrypted = await encryptLocalKeysVault(passcode, {
+      keys: vaultKeysRef.current,
+      deletedIds: deletedIdsRef.current,
+    });
+    if (encrypted) {
       try {
-        localStorage.setItem(VAULT_STORAGE_KEY, nextDashboard.encryptedVault);
+        localStorage.setItem(CLIENT_VAULT_KEY, encrypted);
       } catch {
-        // Ignore storage quota errors
+        // Ignore storage quota error
       }
     }
   }, []);
+
+  const mergeAndRehydrateDashboard = useCallback(
+    async (incoming: AdminDashboardState, token: string): Promise<AdminDashboardState> => {
+      // Ensure encrypted client vault is decrypted once per unlock
+      if (!vaultLoadedRef.current && adminPasscodeRef.current) {
+        vaultLoadedRef.current = true;
+        try {
+          const raw = localStorage.getItem(CLIENT_VAULT_KEY);
+          if (raw) {
+            const unlocked = await decryptLocalKeysVault(adminPasscodeRef.current, raw);
+            if (unlocked) {
+              vaultKeysRef.current = unlocked.keys.filter((k) => !k.isFixedStandard);
+              deletedIdsRef.current = unlocked.deletedIds;
+            }
+          }
+        } catch {
+          // Ignore unreadable vault
+        }
+      }
+
+      const deletedSet = new Set(deletedIdsRef.current);
+      const serverKeys = incoming.apiKeys.filter((k) => !k.isFixedStandard && !deletedSet.has(k.id));
+
+      // Merge any server keys (e.g. from env REGISTERED_API_KEYS) into local encrypted vault
+      let vaultChanged = false;
+      for (const sk of serverKeys) {
+        const idx = vaultKeysRef.current.findIndex((vk) => vk.id === sk.id || vk.key === sk.key);
+        if (idx === -1) {
+          vaultKeysRef.current.push(sk);
+          vaultChanged = true;
+        } else {
+          // Keep latest requestCount / lastUsedAt from server while preserving record
+          vaultKeysRef.current[idx] = { ...vaultKeysRef.current[idx], ...sk };
+          vaultChanged = true;
+        }
+      }
+
+      // Check if any local fixed keys are missing on this serverless instance
+      const missingOnServer = vaultKeysRef.current.filter(
+        (vk) =>
+          !deletedSet.has(vk.id) &&
+          !serverKeys.some((sk) => sk.id === vk.id || sk.key === vk.key)
+      );
+
+      if (missingOnServer.length > 0 && !isRestoringRef.current) {
+        isRestoringRef.current = true;
+        try {
+          const restoreRes = await fetch('/api/admin/keys/restore-keys', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ keys: missingOnServer }),
+          });
+          if (restoreRes.ok) {
+            const restored = (await restoreRes.json()) as {
+              restoredCount: number;
+              dashboard: AdminDashboardState;
+            };
+            if (restored.dashboard?.apiKeys) {
+              if (vaultChanged) {
+                void persistLocalVault();
+              }
+              return {
+                ...restored.dashboard,
+                apiKeys: restored.dashboard.apiKeys.filter((k) => !deletedSet.has(k.id)),
+              };
+            }
+          }
+        } catch {
+          // Fall through and keep missingOnServer visible on screen
+        } finally {
+          isRestoringRef.current = false;
+        }
+      }
+
+      // Legacy v1 vault migration (only if no keys yet)
+      if (
+        serverKeys.length === 0 &&
+        vaultKeysRef.current.length === 0 &&
+        !hasTriedLegacyRestoreRef.current
+      ) {
+        hasTriedLegacyRestoreRef.current = true;
+        try {
+          const legacyRaw = localStorage.getItem(LEGACY_VAULT_KEY);
+          if (legacyRaw) {
+            const legacyRes = await fetch('/api/admin/keys/restore-vault', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify({ encryptedVault: legacyRaw }),
+            });
+            if (legacyRes.ok) {
+              const restored = (await legacyRes.json()) as {
+                restoredCount: number;
+                dashboard: AdminDashboardState;
+              };
+              vaultKeysRef.current = restored.dashboard.apiKeys.filter(
+                (k) => !k.isFixedStandard && !deletedSet.has(k.id)
+              );
+              await persistLocalVault();
+              return restored.dashboard;
+            }
+          }
+        } catch {
+          // Ignore legacy migration failure
+        }
+      }
+
+      if (vaultChanged) {
+        await persistLocalVault();
+      }
+
+      // Never hide saved keys from UI even if server instance momentarily returned []
+      const mergedDisplayKeys = [...serverKeys, ...missingOnServer];
+      return {
+        ...incoming,
+        apiKeys: mergedDisplayKeys,
+      };
+    },
+    [persistLocalVault]
+  );
 
   const fetchDashboard = useCallback(async () => {
     if (!adminToken) return;
@@ -98,7 +236,8 @@ export default function App() {
         headers: { Authorization: `Bearer ${adminToken}` },
       });
       if (res.status === 401) {
-        hasTriedVaultRestoreRef.current = false;
+        adminPasscodeRef.current = '';
+        vaultLoadedRef.current = false;
         setAdminToken(null);
         setDashboard(null);
         return;
@@ -108,48 +247,13 @@ export default function App() {
         return;
       }
       const data = (await res.json()) as AdminDashboardState;
-
-      if (!hasTriedVaultRestoreRef.current) {
-        hasTriedVaultRestoreRef.current = true;
-        let savedVault: string | null = null;
-        try {
-          savedVault = localStorage.getItem(VAULT_STORAGE_KEY);
-        } catch {
-          savedVault = null;
-        }
-        if (data.apiKeys.length === 0 && savedVault) {
-          try {
-            const restoreRes = await fetch('/api/admin/keys/restore-vault', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${adminToken}`,
-              },
-              body: JSON.stringify({ encryptedVault: savedVault }),
-            });
-            if (restoreRes.ok) {
-              const restored = (await restoreRes.json()) as {
-                restoredCount: number;
-                dashboard: AdminDashboardState;
-              };
-              setDashboard(restored.dashboard);
-              syncVault(restored.dashboard);
-              setLoadError(null);
-              return;
-            }
-          } catch {
-            // Continue with current dashboard state if restore fails
-          }
-        }
-      }
-
-      setDashboard(data);
-      syncVault(data);
+      const merged = await mergeAndRehydrateDashboard(data, adminToken);
+      setDashboard(merged);
       setLoadError(null);
     } catch {
       setLoadError('Erro de conexão ao consultar o servidor.');
     }
-  }, [adminToken, syncVault]);
+  }, [adminToken, mergeAndRehydrateDashboard]);
 
   useEffect(() => {
     if (!adminToken) return;
@@ -191,20 +295,19 @@ export default function App() {
           };
           if (msg.type === 'dashboard:sync' && msg.payload) {
             const nextDash = msg.payload as AdminDashboardState;
-            setDashboard(nextDash);
-            if (hasTriedVaultRestoreRef.current) {
-              syncVault(nextDash);
-            }
+            void mergeAndRehydrateDashboard(nextDash, adminToken).then((merged) => {
+              if (!cancelled) setDashboard(merged);
+            });
           } else if (
             msg.type === 'telemetry:event' &&
             msg.payload &&
             'dashboard' in msg.payload &&
             msg.payload.dashboard
           ) {
-            setDashboard(msg.payload.dashboard);
-            if (hasTriedVaultRestoreRef.current) {
-              syncVault(msg.payload.dashboard);
-            }
+            const nextDash = msg.payload.dashboard;
+            void mergeAndRehydrateDashboard(nextDash, adminToken).then((merged) => {
+              if (!cancelled) setDashboard(merged);
+            });
           }
         } catch {
           // Ignore malformed frame
@@ -239,14 +342,63 @@ export default function App() {
         wsRef.current = null;
       }
     };
-  }, [adminToken, fetchDashboard, syncVault]);
+  }, [adminToken, fetchDashboard, mergeAndRehydrateDashboard]);
+
+  const handleAuthenticated = async (token: string, passcode: string) => {
+    adminPasscodeRef.current = passcode;
+    vaultLoadedRef.current = false;
+    hasTriedLegacyRestoreRef.current = false;
+    try {
+      const raw = localStorage.getItem(CLIENT_VAULT_KEY);
+      if (raw) {
+        const unlocked = await decryptLocalKeysVault(passcode, raw);
+        if (unlocked) {
+          vaultKeysRef.current = unlocked.keys.filter((k) => !k.isFixedStandard);
+          deletedIdsRef.current = unlocked.deletedIds;
+        }
+      }
+      vaultLoadedRef.current = true;
+    } catch {
+      vaultLoadedRef.current = true;
+    }
+    setAdminToken(token);
+  };
+
+  const handleKeyCreated = async (key: ApiKeyRecord) => {
+    deletedIdsRef.current = deletedIdsRef.current.filter((id) => id !== key.id);
+    if (!vaultKeysRef.current.some((k) => k.id === key.id || k.key === key.key)) {
+      vaultKeysRef.current = [key, ...vaultKeysRef.current];
+    }
+    await persistLocalVault();
+  };
+
+  const handleKeyUpdated = async (key: ApiKeyRecord) => {
+    const idx = vaultKeysRef.current.findIndex((k) => k.id === key.id);
+    if (idx !== -1) {
+      vaultKeysRef.current[idx] = key;
+    } else {
+      vaultKeysRef.current = [key, ...vaultKeysRef.current];
+    }
+    await persistLocalVault();
+  };
+
+  const handleKeyDeleted = async (id: string) => {
+    vaultKeysRef.current = vaultKeysRef.current.filter((k) => k.id !== id);
+    if (!deletedIdsRef.current.includes(id)) {
+      deletedIdsRef.current.push(id);
+    }
+    await persistLocalVault();
+  };
 
   const handleLockPanel = () => {
     if (wsRef.current) {
       wsRef.current.close();
       wsRef.current = null;
     }
-    hasTriedVaultRestoreRef.current = false;
+    adminPasscodeRef.current = '';
+    vaultLoadedRef.current = false;
+    vaultKeysRef.current = [];
+    deletedIdsRef.current = [];
     setWsConnected(false);
     setAdminToken(null);
     setDashboard(null);
@@ -266,7 +418,7 @@ export default function App() {
       <AuthGate
         mode={authStatus.mode}
         source={authStatus.source}
-        onAuthenticated={(token) => setAdminToken(token)}
+        onAuthenticated={handleAuthenticated}
       />
     );
   }
@@ -431,6 +583,9 @@ export default function App() {
                   dashboard={dashboard}
                   adminToken={adminToken}
                   onRefresh={fetchDashboard}
+                  onKeyCreated={handleKeyCreated}
+                  onKeyUpdated={handleKeyUpdated}
+                  onKeyDeleted={handleKeyDeleted}
                 />
               )}
               {activeTab === 'providers' && (

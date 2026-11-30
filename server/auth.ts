@@ -152,6 +152,20 @@ export function isAdminConfigured(): { configured: boolean; source: 'env' | 'cla
   return { configured: false, source: 'unclaimed' };
 }
 
+export function verifyAdminPasscode(passcode: string): boolean {
+  const clean = passcode.trim();
+  if (!clean) return false;
+  const envPass = process.env.ADMIN_ACCESS_PASSCODE?.trim();
+  if (envPass && envPass.length > 0) {
+    return verifyEnvPasscode(clean, envPass);
+  }
+  const store = gatewayStore.getState();
+  if (store.adminPasscodeHash && store.adminPasscodeSalt) {
+    return verifyPasscodeConstantTime(clean, store.adminPasscodeHash, store.adminPasscodeSalt);
+  }
+  return false;
+}
+
 export function signAdminToken(role = 'admin'): string {
   const payload = {
     role,
