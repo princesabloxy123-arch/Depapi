@@ -12,6 +12,10 @@ export function getSessionSecret(): string {
   if (adminPass && adminPass.length >= 4) {
     return crypto.createHash('sha256').update(`hismiler-session:${adminPass}`).digest('hex');
   }
+  const geminiKey = process.env.GEMINI_API_KEY?.trim();
+  if (geminiKey && geminiKey.length >= 12) {
+    return crypto.createHash('sha256').update(`hismiler-session-gemini:${geminiKey}`).digest('hex');
+  }
   return EPHEMERAL_SESSION_SECRET;
 }
 

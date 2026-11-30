@@ -129,7 +129,9 @@ export function buildConnectionDiagnostics(): ConnectionDiagnosticsReport {
   const persistence = gatewayStore.getPersistenceInfo();
   const adminStatus = isAdminConfigured();
   const sessionSecretConfigured = Boolean(process.env.SESSION_SECRET?.trim());
-  const sessionSecretStable = sessionSecretConfigured || adminStatus.source === 'env';
+  const geminiKeyConfigured = Boolean(process.env.GEMINI_API_KEY?.trim());
+  const sessionSecretStable =
+    sessionSecretConfigured || adminStatus.source === 'env' || geminiKeyConfigured;
 
   const logs = state.telemetryLogs;
   const successLogs = logs.filter((l) => l.statusCode < 400);
@@ -1051,7 +1053,7 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
       broadcast({ type: 'dashboard:sync', payload: buildDashboardState(req, hooks) });
     });
 
-  app.all('/api/v1/ping', (req, res) => {
+  const handlePingRoute = (req: Request, res: Response) => {
     if (req.method !== 'GET' && req.method !== 'POST') {
       res.status(405).json({ error: 'METHOD_NOT_ALLOWED' });
       return;
@@ -1068,7 +1070,7 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
       siteUrl: ctx.siteUrl,
       userId: ctx.userId,
       displayName: ctx.displayName,
-      endpoint: '/api/v1/ping',
+      endpoint: req.path,
       capability: 'Teste de Conexão Externa',
       providerUsed: 'Hismiler Gateway Mesh',
       failoverTriggered: false,
@@ -1108,7 +1110,90 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
       latencyMs,
       timestamp: new Date().toISOString(),
     });
-  });
+  };
+  app.all('/api/v1/ping', handlePingRoute);
+  app.all('/v1/ping', handlePingRoute);
+
+  const handleDiagnoseRoute = (req: Request, res: Response) => {
+    if (req.method !== 'GET' && req.method !== 'POST') {
+      res.status(405).json({ error: 'METHOD_NOT_ALLOWED' });
+      return;
+    }
+    const start = Date.now();
+    const apiKey = authGateway(req, res, 'universal_realtime');
+    if (!apiKey) return;
+
+    const ctx = extractCallerContext(req, apiKey);
+    const baseUrl = resolveBaseUrl(req);
+    const state = gatewayStore.getState();
+    const providersOnline = state.providers.filter((p) => p.status === 'online').length;
+    const latencyMs = Math.max(1, Date.now() - start);
+
+    const recorded = gatewayStore.recordConnectionActivity({
+      apiKey,
+      projectName: ctx.projectName,
+      siteUrl: ctx.siteUrl,
+      userId: ctx.userId,
+      displayName: ctx.displayName,
+      endpoint: req.path,
+      capability: 'Análise Básica da API Gerada',
+      providerUsed: 'Hismiler Gateway Mesh',
+      failoverTriggered: false,
+      cacheHit: false,
+      latencyMs,
+      statusCode: 200,
+      message: `Diagnóstico rápido da chave "${apiKey.name}" aprovado`,
+      httpMethod: ctx.httpMethod,
+      clientIp: ctx.clientIp,
+      origin: ctx.origin,
+      referer: ctx.referer,
+      userAgent: ctx.userAgent,
+      platformLabel: ctx.platformLabel,
+      connectionChannel: 'fixed_endpoint',
+      queryPreview: 'Autodiagnóstico da chave API',
+      responsePreview: `${providersOnline} motores ativos · chave ${apiKey.status}`,
+      requestBytes: ctx.requestBytes,
+      responseBytes: 420,
+      estimatedTokens: 2,
+    });
+
+    broadcast({
+      type: 'telemetry:event',
+      payload: { ...recorded, dashboard: buildDashboardState(req, hooks) },
+    });
+
+    res.json({
+      ok: true,
+      status: 'API Funcionando',
+      chave: {
+        id: apiKey.id,
+        nome: apiKey.name,
+        preview: apiKey.keyPreview,
+        status: apiKey.status,
+        projetoAlvo: apiKey.targetProject,
+        siteAlvo: apiKey.targetSiteUrl,
+        chamadasRegistradas: apiKey.requestCount,
+        erros: apiKey.errorCount ?? 0,
+        latenciaMediaMs: apiKey.avgLatencyMs ?? latencyMs,
+        funcoesLiberadas: apiKey.functions,
+      },
+      motores: {
+        totalCompilados: state.providers.length,
+        onlineAgora: providersOnline,
+        geminiConfigurado: Boolean(process.env.GEMINI_API_KEY?.trim()),
+        backupGratisAtivo: true,
+      },
+      variaveisVercel: {
+        CUSTOM_AI_API_URL: `${baseUrl}/api/v1`,
+        CUSTOM_AI_API_KEY: apiKey.keyPreview,
+        CUSTOM_AI_MODEL: 'gemini-4-hydrogen',
+      },
+      latenciaMs: latencyMs,
+      verificadoEm: new Date().toISOString(),
+    });
+  };
+  app.all('/api/v1/diagnose', handleDiagnoseRoute);
+  app.all('/v1/diagnose', handleDiagnoseRoute);
 
   app.get('/api/v1/structures/audio', (req, res) => {
     const apiKey = authGateway(req, res, 'audio_tts_1000');

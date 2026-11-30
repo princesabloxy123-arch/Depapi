@@ -124,6 +124,19 @@ export const OverviewAndLiveConnections: React.FC<OverviewAndLiveConnectionsProp
   } | null>(null);
   const [testingHttp, setTestingHttp] = useState(false);
   const [refreshingNow, setRefreshingNow] = useState(false);
+  const [testingKeyId, setTestingKeyId] = useState<string | null>(null);
+  const [testingAllKeys, setTestingAllKeys] = useState(false);
+  const [keyDiagResults, setKeyDiagResults] = useState<
+    Record<
+      string,
+      {
+        ok: boolean;
+        latencyMs: number;
+        summary: string;
+        checkedAt: string;
+      }
+    >
+  >({});
 
   // Filters for detailed live calls inspector
   const [searchFilter, setSearchFilter] = useState('');
@@ -458,6 +471,87 @@ export const OverviewAndLiveConnections: React.FC<OverviewAndLiveConnectionsProp
     }
   };
 
+  const runBasicKeyDiagnostic = async (
+    keyItem: { id: string; name: string; key: string; targetProject: string; targetSiteUrl: string },
+    skipRefresh = false
+  ) => {
+    setTestingKeyId(keyItem.id);
+    const t0 = performance.now();
+    try {
+      const headers = {
+        Authorization: `Bearer ${keyItem.key}`,
+        'x-project-name': keyItem.targetProject || 'Diagnóstico Painel',
+        'x-site-url': keyItem.targetSiteUrl || window.location.origin,
+      };
+      const [diagRes, modelsRes] = await Promise.all([
+        fetch('/api/v1/diagnose', { headers }),
+        fetch('/v1/models', { headers }),
+      ]);
+      const diagJson = (await diagRes.json().catch(() => ({}))) as {
+        ok?: boolean;
+        message?: string;
+        motores?: { onlineAgora?: number };
+      };
+      const modelsJson = (await modelsRes.json().catch(() => ({}))) as {
+        data?: unknown[];
+      };
+      const ms = Math.max(1, Math.round(performance.now() - t0));
+
+      if (diagRes.ok && diagJson.ok && modelsRes.ok && Array.isArray(modelsJson.data)) {
+        const motores = diagJson.motores?.onlineAgora ?? modelsJson.data.length;
+        setKeyDiagResults((prev) => ({
+          ...prev,
+          [keyItem.id]: {
+            ok: true,
+            latencyMs: ms,
+            summary: `Funcionando: Chave aceita · Rota /v1/models OK · ${motores} motores online (${ms} ms)`,
+            checkedAt: new Date().toISOString(),
+          },
+        }));
+      } else {
+        setKeyDiagResults((prev) => ({
+          ...prev,
+          [keyItem.id]: {
+            ok: false,
+            latencyMs: ms,
+            summary:
+              diagJson.message || `Falha no teste (HTTP ${diagRes.status}/${modelsRes.status})`,
+            checkedAt: new Date().toISOString(),
+          },
+        }));
+      }
+      if (!skipRefresh) {
+        await onRefresh();
+      }
+    } catch {
+      const ms = Math.max(1, Math.round(performance.now() - t0));
+      setKeyDiagResults((prev) => ({
+        ...prev,
+        [keyItem.id]: {
+          ok: false,
+          latencyMs: ms,
+          summary: 'Erro de rede ao testar esta chave no gateway.',
+          checkedAt: new Date().toISOString(),
+        },
+      }));
+    } finally {
+      setTestingKeyId(null);
+    }
+  };
+
+  const handleTestAllGeneratedKeys = async () => {
+    if (dashboard.apiKeys.length === 0) return;
+    setTestingAllKeys(true);
+    try {
+      for (const k of dashboard.apiKeys) {
+        await runBasicKeyDiagnostic(k, true);
+      }
+      await onRefresh();
+    } finally {
+      setTestingAllKeys(false);
+    }
+  };
+
   const connDiag = dashboard.connectionDiagnostics;
   const appConsumption = connDiag?.appConsumption || [];
 
@@ -518,6 +612,126 @@ export const OverviewAndLiveConnections: React.FC<OverviewAndLiveConnectionsProp
         </div>
       </div>
 
+      {/* Simple 1-Click Diagnostic Analysis for Each Generated API */}
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">
+              Análise Básica das Suas APIs Geradas (Teste em 1 Clique)
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Teste direto e simples de cada chave gerada sem precisar configurar banco externo.
+            </p>
+          </div>
+          {dashboard.apiKeys.length > 0 && (
+            <button
+              type="button"
+              onClick={handleTestAllGeneratedKeys}
+              disabled={testingAllKeys || Boolean(testingKeyId)}
+              className="py-1.5 px-3.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-medium rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <PlugZap className="w-3.5 h-3.5" />
+              <span>{testingAllKeys ? 'Testando Todas...' : 'Testar Todas as APIs'}</span>
+            </button>
+          )}
+        </div>
+
+        {dashboard.apiKeys.length === 0 ? (
+          <div className="px-6 py-6 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
+            <span>Nenhuma API gerada ainda. Crie sua primeira chave para testar e acompanhar o uso.</span>
+            <button
+              type="button"
+              onClick={() => onNavigate('keys')}
+              className="py-1.5 px-3 bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Gerar Nova API
+            </button>
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {dashboard.apiKeys.map((k) => {
+              const diagRes = keyDiagResults[k.id];
+              const isBusy = testingKeyId === k.id || testingAllKeys;
+              const quickLink = `${window.location.origin}/api/v1/diagnose?apiKey=${encodeURIComponent(
+                k.key
+              )}`;
+              return (
+                <div key={k.id} className="px-6 py-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-semibold text-slate-900">{k.name}</span>
+                        <span
+                          className={`text-[11px] font-medium ${
+                            k.status === 'active'
+                              ? 'text-emerald-700'
+                              : k.status === 'paused'
+                                ? 'text-amber-700'
+                                : 'text-red-700'
+                          }`}
+                        >
+                          {k.status === 'active'
+                            ? '· Ativa e Pronta'
+                            : k.status === 'paused'
+                              ? '· Pausada'
+                              : '· Revogada'}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-500 font-mono tabular-nums mt-0.5">
+                        {k.keyPreview} · {k.requestCount} chamada(s) · {k.errorCount ?? 0} erro(s) ·{' '}
+                        {k.avgLatencyMs ?? 0} ms média
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void runBasicKeyDiagnostic(k)}
+                        disabled={isBusy}
+                        className="py-1.5 px-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-medium rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <PlugZap className="w-3.5 h-3.5" />
+                        <span>{testingKeyId === k.id ? 'Testando...' : 'Testar API Agora'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void copyText(quickLink, `diag-link-${k.id}`)}
+                        className="py-1.5 px-3 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-medium rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        {copiedId === `diag-link-${k.id}` ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-emerald-600" />
+                            <span>Link Copiado</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>Copiar Link Teste</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {diagRes && (
+                    <div
+                      className={`px-3 py-2 rounded-lg border text-xs ${
+                        diagRes.ok
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                          : 'bg-red-50 border-red-200 text-red-900'
+                      }`}
+                    >
+                      <span className="font-semibold">{diagRes.ok ? 'OK — ' : 'Atenção — '}</span>
+                      <span>{diagRes.summary}</span>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
       {/* API Connection Diagnostics + Vercel Readiness */}
       {connDiag && (
         <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -554,7 +768,7 @@ export const OverviewAndLiveConnections: React.FC<OverviewAndLiveConnectionsProp
           <div className="p-6 space-y-5">
             {connDiag.persistenceWarning && (
               <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900 leading-relaxed">
-                <span className="font-semibold">Atenção Serverless na Vercel: </span>
+                <span className="font-semibold">Dica Vercel: </span>
                 {connDiag.persistenceWarning}
               </div>
             )}

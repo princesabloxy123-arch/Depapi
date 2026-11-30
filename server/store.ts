@@ -900,7 +900,7 @@ class GatewayStore {
 
     const persistenceWarning =
       persistenceMode === 'ephemeral_tmp'
-        ? 'Na Vercel sem banco Redis/KV conectado, cada chamada externa pode cair em uma instância Serverless diferente e não aparecer imediatamente no painel. Conecte Upstash Redis ou Vercel KV (plano grátis) nas variáveis KV_REST_API_URL + KV_REST_API_TOKEN (ou UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN) para unificar 100% das chamadas em tempo real.'
+        ? 'Os testes das suas APIs aqui no painel já funcionam sem banco extra. Na Vercel, se outro site externo usar sua chave e não aparecer na lista, conecte o Upstash Redis grátis na aba Storage da Vercel para juntar todas as chamadas em um só lugar.'
         : kvStatus.configured && !kvStatus.connected && kvStatus.lastError
           ? `Redis/KV configurado, mas última tentativa retornou: ${kvStatus.lastError}`
           : null;
