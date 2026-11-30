@@ -54,7 +54,7 @@ server.on('upgrade', (request, socket, head) => {
   });
 });
 
-wss.on('connection', (ws: WebSocket, _request: http.IncomingMessage, urlObj: URL) => {
+wss.on('connection', (ws: WebSocket, request: http.IncomingMessage, urlObj: URL) => {
   const role = urlObj.searchParams.get('role') || 'client';
 
   if (role === 'admin') {
@@ -82,6 +82,14 @@ wss.on('connection', (ws: WebSocket, _request: http.IncomingMessage, urlObj: URL
   const projectName = urlObj.searchParams.get('project') || apiKey.targetProject || 'App Externo WS';
   const siteUrl = urlObj.searchParams.get('site') || apiKey.targetSiteUrl || 'https://app-ws.externo';
   const userId = urlObj.searchParams.get('user') || `ws-${crypto.randomBytes(3).toString('hex')}`;
+  const xff = request.headers['x-forwarded-for'];
+  const rawIp =
+    (Array.isArray(xff) ? xff[0] : typeof xff === 'string' ? xff.split(',')[0] : '') ||
+    request.socket.remoteAddress ||
+    '';
+  const clientIp = rawIp.trim().replace(/^::ffff:/i, '') || 'desconhecido';
+  const userAgent = typeof request.headers['user-agent'] === 'string' ? request.headers['user-agent'] : '';
+  const origin = typeof request.headers.origin === 'string' ? request.headers.origin : '';
 
   externalSockets.set(ws, { apiKeyId: apiKey.id, projectName, siteUrl, userId });
 
@@ -100,6 +108,17 @@ wss.on('connection', (ws: WebSocket, _request: http.IncomingMessage, urlObj: URL
     statusCode: 101,
     message: `Projeto "${projectName}" conectado ao vivo via WebSocket`,
     connectionType: 'websocket',
+    httpMethod: 'WS',
+    clientIp,
+    origin,
+    userAgent,
+    platformLabel: origin ? 'WebSocket Navegador' : 'WebSocket Cliente',
+    connectionChannel: 'websocket',
+    queryPreview: `Sessão WebSocket iniciada (${siteUrl})`,
+    responsePreview: 'Canal WebSocket aberto em tempo real',
+    requestBytes: 120,
+    responseBytes: 180,
+    estimatedTokens: 1,
   });
 
   hooks.broadcastToAdmins({
@@ -136,6 +155,16 @@ wss.on('connection', (ws: WebSocket, _request: http.IncomingMessage, urlObj: URL
           statusCode: 200,
           message: `Heartbeat ao vivo de ${userId}`,
           connectionType: 'websocket',
+          httpMethod: 'WS',
+          clientIp,
+          origin,
+          userAgent,
+          platformLabel: origin ? 'WebSocket Navegador' : 'WebSocket Cliente',
+          connectionChannel: 'websocket',
+          queryPreview: msg.action || 'Heartbeat ao vivo',
+          requestBytes: 64,
+          responseBytes: 64,
+          estimatedTokens: 1,
         });
         hooks.broadcastToAdmins({
           type: 'dashboard:sync',

@@ -11,6 +11,25 @@ export type ApiKeyFunction =
 
 export type ApiKeyStatus = 'active' | 'paused' | 'revoked';
 
+export type ConnectionChannel =
+  | 'robot_link'
+  | 'custom_api'
+  | 'fixed_endpoint'
+  | 'websocket'
+  | 'playground';
+
+export interface ApiKeyUsageBreakdown {
+  universal: number;
+  robot: number;
+  search: number;
+  gps: number;
+  photo: number;
+  video: number;
+  audio: number;
+  custom: number;
+  ping: number;
+}
+
 export interface ApiKeyRecord {
   id: string;
   name: string;
@@ -25,6 +44,37 @@ export interface ApiKeyRecord {
   requestCount: number;
   createdAt: string;
   lastUsedAt: string | null;
+  bytesIn?: number;
+  bytesOut?: number;
+  estimatedTokens?: number;
+  errorCount?: number;
+  cacheHits?: number;
+  failovers?: number;
+  avgLatencyMs?: number;
+  usageBreakdown?: ApiKeyUsageBreakdown;
+}
+
+export type CustomApiSweepMode =
+  | 'sweep_all'
+  | 'search'
+  | 'gps'
+  | 'photo'
+  | 'video'
+  | 'audio_speaker'
+  | 'hybrid_external';
+
+export interface CustomApiEndpoint {
+  id: string;
+  name: string;
+  slug: string;
+  description: string;
+  linkedKeyId: string;
+  sweepMode: CustomApiSweepMode;
+  externalTargetUrl?: string;
+  status: 'active' | 'paused';
+  requestCount: number;
+  lastUsedAt: string | null;
+  createdAt: string;
 }
 
 export type ProviderCategory =
@@ -89,6 +139,12 @@ export interface ConnectedSiteSession {
   lastProviderUsed: string;
   lastSeenAt: string;
   firstConnectedAt: string;
+  lastClientIp?: string;
+  lastPlatformLabel?: string;
+  lastChannel?: ConnectionChannel;
+  lastQueryPreview?: string;
+  bytesConsumed?: number;
+  estimatedTokens?: number;
 }
 
 export interface ActiveUserSession {
@@ -102,6 +158,8 @@ export interface ActiveUserSession {
   connectionType: 'websocket' | 'http_api';
   connectedAt: string;
   lastSeenAt: string;
+  clientIp?: string;
+  platformLabel?: string;
 }
 
 export interface TelemetryLog {
@@ -119,6 +177,29 @@ export interface TelemetryLog {
   latencyMs: number;
   statusCode: number;
   message: string;
+  apiKeyId?: string;
+  apiKeyPreview?: string;
+  httpMethod?: string;
+  clientIp?: string;
+  origin?: string;
+  referer?: string;
+  userAgent?: string;
+  platformLabel?: string;
+  connectionChannel?: ConnectionChannel;
+  customApiSlug?: string;
+  queryPreview?: string;
+  responsePreview?: string;
+  enginesQueried?: string[];
+  requestBytes?: number;
+  responseBytes?: number;
+  estimatedTokens?: number;
+  mediaSummary?: {
+    photos: number;
+    videos: number;
+    gps: number;
+    sources: number;
+    hasAudio: boolean;
+  };
 }
 
 export interface OptimizerConfig {
@@ -148,6 +229,7 @@ export interface DiagnosticSnapshot {
 
 export interface AdminDashboardState {
   apiKeys: ApiKeyRecord[];
+  customApis: CustomApiEndpoint[];
   providers: FreeAiProvider[];
   optimizer: OptimizerConfig;
   connectedSites: ConnectedSiteSession[];
@@ -158,6 +240,8 @@ export interface AdminDashboardState {
   fixedEndpoints: {
     baseUrl: string;
     robotUniversalLink: string;
+    sweepEndpoint: string;
+    customApiBase: string;
     architectureManifest: string;
     unifiedGateway: string;
     universalRealtime: string;

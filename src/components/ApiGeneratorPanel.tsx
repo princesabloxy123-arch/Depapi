@@ -817,6 +817,57 @@ if (dados.audioBase64) {
                 </div>
               </div>
 
+              {/* CUSTOM_AI_API_URL / CUSTOM_AI_API_KEY / CUSTOM_AI_MODEL / AI_API_KEY */}
+              <div className="border border-slate-200 rounded-lg p-3.5 bg-slate-50 space-y-2.5">
+                <div>
+                  <div className="text-xs font-semibold text-slate-900">
+                    Compatível com Outros Sites (CUSTOM_AI_API_URL · CUSTOM_AI_API_KEY · CUSTOM_AI_MODEL · AI_API_KEY)
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Aceita chamadas padrão OpenAI (<span className="font-mono">/chat/completions</span>,{' '}
+                    <span className="font-mono">/models</span>) ou diretas na raiz <span className="font-mono">/api/v1</span> e registra cada acesso ao vivo no painel.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      copyText(`${dashboard.fixedEndpoints.baseUrl}/api/v1`, 'custom-ai-url')
+                    }
+                    className="py-1.5 px-3 bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 text-xs font-medium rounded-lg inline-flex items-center justify-between gap-2 cursor-pointer"
+                  >
+                    <span className="font-mono truncate">
+                      CUSTOM_AI_API_URL = {dashboard.fixedEndpoints.baseUrl}/api/v1
+                    </span>
+                    {copiedId === 'custom-ai-url' ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!activeSnippetKey}
+                    onClick={() =>
+                      activeSnippetKey &&
+                      copyText(activeSnippetKey.key, 'custom-ai-key')
+                    }
+                    className="py-1.5 px-3 bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-50 text-slate-800 text-xs font-medium rounded-lg inline-flex items-center justify-between gap-2 cursor-pointer"
+                  >
+                    <span className="font-mono truncate">
+                      {copiedId === 'custom-ai-key'
+                        ? 'CUSTOM_AI_API_KEY / AI_API_KEY Copiada'
+                        : 'Copiar CUSTOM_AI_API_KEY / AI_API_KEY'}
+                    </span>
+                    {copiedId === 'custom-ai-key' ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
               {/* Permanent Server Backup on Gateway Vercel */}
               <div className="border border-blue-200 rounded-lg p-3.5 bg-blue-50/50 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">

@@ -34,6 +34,8 @@ export interface CompiledArchitectureManifest {
   audioStructuresFull?: AudioStructure[];
   endpoints: {
     robotUniversalLink: string;
+    sweepEndpoint: string;
+    customApiBase: string;
     architectureManifest: string;
     universalRealtime: string;
     unifiedGateway: string;
@@ -150,6 +152,8 @@ export function buildCompiledArchitectureManifest(
     ...(fullAudio ? { audioStructuresFull: fullAudio } : {}),
     endpoints: {
       robotUniversalLink: `${baseUrl}/api/v1/robot`,
+      sweepEndpoint: `${baseUrl}/api/v1/sweep`,
+      customApiBase: `${baseUrl}/api/v1/custom`,
       architectureManifest: `${baseUrl}/api/v1/architecture`,
       universalRealtime: `${baseUrl}/api/v1/universal`,
       unifiedGateway: `${baseUrl}/api/v1/gateway`,

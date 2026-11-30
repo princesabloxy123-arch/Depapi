@@ -6,7 +6,11 @@ import type {
   ActiveUserSession,
   ApiKeyFunction,
   ApiKeyRecord,
+  ApiKeyUsageBreakdown,
   ConnectedSiteSession,
+  ConnectionChannel,
+  CustomApiEndpoint,
+  CustomApiSweepMode,
   FreeAiProvider,
   OptimizerConfig,
   TelemetryLog,
@@ -17,6 +21,7 @@ export interface PersistentStoreData {
   adminPasscodeSalt: string | null;
   apiKeys: ApiKeyRecord[];
   revokedKeyIds: string[];
+  customApis: CustomApiEndpoint[];
   optimizer: OptimizerConfig;
   providers: FreeAiProvider[];
   connectedSites: ConnectedSiteSession[];
@@ -28,6 +33,20 @@ export interface PersistentStoreData {
     quotaBlocksDetected: number;
     failoversExecuted: number;
     totalLatencyMs: number;
+  };
+}
+
+export function createEmptyUsageBreakdown(): ApiKeyUsageBreakdown {
+  return {
+    universal: 0,
+    robot: 0,
+    search: 0,
+    gps: 0,
+    photo: 0,
+    video: 0,
+    audio: 0,
+    custom: 0,
+    ping: 0,
   };
 }
 
@@ -434,6 +453,7 @@ function createDefaultStore(): PersistentStoreData {
     adminPasscodeSalt: null,
     apiKeys: [],
     revokedKeyIds: [],
+    customApis: [],
     optimizer: {
       smartCacheEnabled: true,
       autoFailoverQuotaShield: true,
@@ -529,24 +549,41 @@ function loadEnvRegisteredKeys(): ApiKeyRecord[] {
     }
   }
 
-  const singleEnvKey = process.env.API_KEY?.trim();
-  if (singleEnvKey && !results.some((r) => r.key === singleEnvKey)) {
-    const signed = verifySignedApiKey(singleEnvKey);
+  const candidateSingleKeys = [
+    { envName: 'API_KEY', val: process.env.API_KEY?.trim() },
+    { envName: 'CUSTOM_AI_API_KEY', val: process.env.CUSTOM_AI_API_KEY?.trim() },
+    { envName: 'AI_API_KEY', val: process.env.AI_API_KEY?.trim() },
+  ];
+
+  for (const item of candidateSingleKeys) {
+    if (!item.val || results.some((r) => r.key === item.val)) continue;
+    const signed = verifySignedApiKey(item.val);
     results.push(
       signed || {
-        id: `env_single_${crypto.createHash('sha256').update(singleEnvKey).digest('hex').slice(0, 8)}`,
-        name: 'API_KEY (Vercel)',
-        key: singleEnvKey,
-        keyPreview: `${singleEnvKey.slice(0, 12)}...${singleEnvKey.slice(-4)}`,
+        id: `env_${item.envName.toLowerCase()}_${crypto.createHash('sha256').update(item.val).digest('hex').slice(0, 8)}`,
+        name: `${item.envName} (Vercel)`,
+        key: item.val,
+        keyPreview: `${item.val.slice(0, 12)}...${item.val.slice(-4)}`,
         functions: [...ALL_KEY_FUNCTIONS],
-        targetProject: 'Aplicação Vercel',
-        targetSiteUrl: process.env.API_URL?.trim() || 'https://vercel.app',
+        targetProject: 'Site Externo Vercel',
+        targetSiteUrl:
+          process.env.CUSTOM_AI_API_URL?.trim() ||
+          process.env.API_URL?.trim() ||
+          'https://vercel.app',
         status: 'active',
         isFixedStandard: false,
         rateLimitPerMin: 300,
         requestCount: 0,
         createdAt: new Date().toISOString(),
         lastUsedAt: null,
+        bytesIn: 0,
+        bytesOut: 0,
+        estimatedTokens: 0,
+        errorCount: 0,
+        cacheHits: 0,
+        failovers: 0,
+        avgLatencyMs: 0,
+        usageBreakdown: createEmptyUsageBreakdown(),
       }
     );
   }
@@ -586,6 +623,7 @@ class GatewayStore {
           providers: mergedProviders,
           apiKeys: userKeys,
           revokedKeyIds: Array.isArray(parsed.revokedKeyIds) ? parsed.revokedKeyIds : [],
+          customApis: Array.isArray(parsed.customApis) ? parsed.customApis : [],
           connectedSites: Array.isArray(parsed.connectedSites) ? parsed.connectedSites : [],
           activeUsers: Array.isArray(parsed.activeUsers) ? parsed.activeUsers : [],
           telemetryLogs: Array.isArray(parsed.telemetryLogs) ? parsed.telemetryLogs : [],
@@ -609,13 +647,27 @@ class GatewayStore {
       }
     }
 
-    // Ensure all generated keys carry the full compiled AI architecture
+    // Ensure all generated keys carry the full compiled AI architecture & usage structure
     for (const k of this.data.apiKeys) {
       for (const fn of ALL_KEY_FUNCTIONS) {
         if (!k.functions.includes(fn)) {
           k.functions.push(fn);
           changed = true;
         }
+      }
+      if (!k.usageBreakdown) {
+        k.usageBreakdown = createEmptyUsageBreakdown();
+        changed = true;
+      }
+      if (typeof k.bytesIn !== 'number') {
+        k.bytesIn = 0;
+        k.bytesOut = 0;
+        k.estimatedTokens = 0;
+        k.errorCount = 0;
+        k.cacheHits = 0;
+        k.failovers = 0;
+        k.avgLatencyMs = 0;
+        changed = true;
       }
     }
 
@@ -687,6 +739,17 @@ class GatewayStore {
               ? item.createdAt
               : new Date().toISOString(),
           lastUsedAt: typeof item.lastUsedAt === 'string' ? item.lastUsedAt : null,
+          bytesIn: Math.max(0, Number(item.bytesIn) || 0),
+          bytesOut: Math.max(0, Number(item.bytesOut) || 0),
+          estimatedTokens: Math.max(0, Number(item.estimatedTokens) || 0),
+          errorCount: Math.max(0, Number(item.errorCount) || 0),
+          cacheHits: Math.max(0, Number(item.cacheHits) || 0),
+          failovers: Math.max(0, Number(item.failovers) || 0),
+          avgLatencyMs: Math.max(0, Number(item.avgLatencyMs) || 0),
+          usageBreakdown: {
+            ...createEmptyUsageBreakdown(),
+            ...(item.usageBreakdown ?? {}),
+          },
         });
         restoredCount += 1;
       }
@@ -740,6 +803,14 @@ class GatewayStore {
       requestCount: 0,
       createdAt: new Date().toISOString(),
       lastUsedAt: null,
+      bytesIn: 0,
+      bytesOut: 0,
+      estimatedTokens: 0,
+      errorCount: 0,
+      cacheHits: 0,
+      failovers: 0,
+      avgLatencyMs: 0,
+      usageBreakdown: createEmptyUsageBreakdown(),
     };
     this.data.apiKeys.unshift(record);
     this.save();
@@ -771,6 +842,100 @@ class GatewayStore {
     return undefined;
   }
 
+  public createCustomApi(input: {
+    name: string;
+    slug: string;
+    description: string;
+    linkedKeyId: string;
+    sweepMode: CustomApiSweepMode;
+    externalTargetUrl?: string;
+  }): CustomApiEndpoint {
+    const cleanSlug = input.slug
+      .toLowerCase()
+      .replace(/[^a-z0-9-_]/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 48);
+
+    const uniqueSlug = this.data.customApis.some((c) => c.slug === cleanSlug)
+      ? `${cleanSlug}-${crypto.randomBytes(2).toString('hex')}`
+      : cleanSlug || `api-${crypto.randomBytes(2).toString('hex')}`;
+
+    const created: CustomApiEndpoint = {
+      id: `capi_${crypto.randomUUID().slice(0, 8)}`,
+      name: input.name.trim().slice(0, 80),
+      slug: uniqueSlug,
+      description: input.description.trim().slice(0, 240),
+      linkedKeyId: input.linkedKeyId || 'any',
+      sweepMode: input.sweepMode,
+      externalTargetUrl: input.externalTargetUrl?.trim() || undefined,
+      status: 'active',
+      requestCount: 0,
+      lastUsedAt: null,
+      createdAt: new Date().toISOString(),
+    };
+    this.data.customApis.unshift(created);
+    this.save();
+    return created;
+  }
+
+  public findCustomApiBySlug(slug: string): CustomApiEndpoint | undefined {
+    return this.data.customApis.find((c) => c.slug === slug);
+  }
+
+  public deleteCustomApi(id: string): boolean {
+    const idx = this.data.customApis.findIndex((c) => c.id === id);
+    if (idx === -1) return false;
+    this.data.customApis.splice(idx, 1);
+    this.save();
+    return true;
+  }
+
+  public recordRejectedAttempt(params: {
+    endpoint: string;
+    httpMethod: string;
+    statusCode: number;
+    reason: string;
+    siteUrl: string;
+    clientIp: string;
+    origin?: string;
+    referer?: string;
+    userAgent?: string;
+    platformLabel?: string;
+    keyPreview?: string;
+  }): TelemetryLog {
+    const now = new Date().toISOString();
+    const log: TelemetryLog = {
+      id: `log_${crypto.randomUUID().slice(0, 8)}`,
+      timestamp: now,
+      apiKeyName: params.keyPreview ? `Chave não reconhecida (${params.keyPreview})` : 'Sem Chave',
+      apiKeyPreview: params.keyPreview || 'ausente',
+      projectName: 'Tentativa Externa',
+      siteUrl: params.siteUrl || 'Origem Externa',
+      userId: `ip-${params.clientIp}`,
+      endpoint: params.endpoint,
+      capability: 'Tentativa de Conexão Externa',
+      providerUsed: 'Porteiro Auth Hismiler',
+      failoverTriggered: false,
+      cacheHit: false,
+      latencyMs: 1,
+      statusCode: params.statusCode,
+      message: params.reason,
+      httpMethod: params.httpMethod,
+      clientIp: params.clientIp,
+      origin: params.origin,
+      referer: params.referer,
+      userAgent: params.userAgent,
+      platformLabel: params.platformLabel,
+      connectionChannel: 'fixed_endpoint',
+      queryPreview: `Tentativa ${params.httpMethod} ${params.endpoint}`,
+    };
+    this.data.telemetryLogs.unshift(log);
+    this.data.telemetryLogs = this.data.telemetryLogs.slice(0, 250);
+    this.save();
+    return log;
+  }
+
   public recordConnectionActivity(params: {
     apiKey: ApiKeyRecord;
     projectName: string;
@@ -786,14 +951,82 @@ class GatewayStore {
     statusCode: number;
     message: string;
     connectionType?: 'websocket' | 'http_api';
+    httpMethod?: string;
+    clientIp?: string;
+    origin?: string;
+    referer?: string;
+    userAgent?: string;
+    platformLabel?: string;
+    connectionChannel?: ConnectionChannel;
+    customApiSlug?: string;
+    queryPreview?: string;
+    responsePreview?: string;
+    enginesQueried?: string[];
+    requestBytes?: number;
+    responseBytes?: number;
+    estimatedTokens?: number;
+    mediaSummary?: {
+      photos: number;
+      videos: number;
+      gps: number;
+      sources: number;
+      hasAudio: boolean;
+    };
   }): {
     site: ConnectedSiteSession;
     user: ActiveUserSession;
     log: TelemetryLog;
   } {
     const now = new Date().toISOString();
+    const prevKeyRequests = params.apiKey.requestCount;
+    const reqBytes = Math.max(0, Number(params.requestBytes) || 0);
+    const resBytes = Math.max(0, Number(params.responseBytes) || 0);
+    const tokens = Math.max(0, Number(params.estimatedTokens) || 0);
+
     params.apiKey.requestCount += 1;
     params.apiKey.lastUsedAt = now;
+    params.apiKey.bytesIn = (params.apiKey.bytesIn ?? 0) + reqBytes;
+    params.apiKey.bytesOut = (params.apiKey.bytesOut ?? 0) + resBytes;
+    params.apiKey.estimatedTokens = (params.apiKey.estimatedTokens ?? 0) + tokens;
+    if (params.statusCode >= 400) {
+      params.apiKey.errorCount = (params.apiKey.errorCount ?? 0) + 1;
+    }
+    if (params.cacheHit) {
+      params.apiKey.cacheHits = (params.apiKey.cacheHits ?? 0) + 1;
+    }
+    if (params.failoverTriggered) {
+      params.apiKey.failovers = (params.apiKey.failovers ?? 0) + 1;
+    }
+    params.apiKey.avgLatencyMs = Math.round(
+      ((params.apiKey.avgLatencyMs ?? 0) * prevKeyRequests + params.latencyMs) /
+        params.apiKey.requestCount
+    );
+
+    if (!params.apiKey.usageBreakdown) {
+      params.apiKey.usageBreakdown = createEmptyUsageBreakdown();
+    }
+    const ep = params.endpoint.toLowerCase();
+    if (ep.includes('/custom/')) {
+      params.apiKey.usageBreakdown.custom += 1;
+    } else if (ep.includes('/robot')) {
+      params.apiKey.usageBreakdown.robot += 1;
+    } else if (ep.includes('/universal') || ep.includes('/sweep') || ep.includes('/architecture')) {
+      params.apiKey.usageBreakdown.universal += 1;
+    } else if (ep.includes('/search')) {
+      params.apiKey.usageBreakdown.search += 1;
+    } else if (ep.includes('/gps')) {
+      params.apiKey.usageBreakdown.gps += 1;
+    } else if (ep.includes('/photo')) {
+      params.apiKey.usageBreakdown.photo += 1;
+    } else if (ep.includes('/video')) {
+      params.apiKey.usageBreakdown.video += 1;
+    } else if (ep.includes('/audio') || ep.includes('/structures/audio')) {
+      params.apiKey.usageBreakdown.audio += 1;
+    } else if (ep.includes('/ping') || ep === '/ws') {
+      params.apiKey.usageBreakdown.ping += 1;
+    } else {
+      params.apiKey.usageBreakdown.universal += 1;
+    }
 
     this.data.metrics.totalRequests += 1;
     this.data.metrics.totalLatencyMs += params.latencyMs;
@@ -802,6 +1035,15 @@ class GatewayStore {
 
     const cleanSiteUrl = params.siteUrl || params.apiKey.targetSiteUrl || 'Origem Externa';
     const cleanProjectName = params.projectName || params.apiKey.targetProject || 'Projeto Conectado';
+    const inferredChannel: ConnectionChannel =
+      params.connectionChannel ||
+      (ep.includes('/custom/')
+        ? 'custom_api'
+        : ep.includes('/robot')
+          ? 'robot_link'
+          : ep === '/ws'
+            ? 'websocket'
+            : 'fixed_endpoint');
 
     let site = this.data.connectedSites.find(
       (s) => s.siteUrl === cleanSiteUrl && s.projectName === cleanProjectName
@@ -821,6 +1063,8 @@ class GatewayStore {
         lastProviderUsed: params.providerUsed,
         lastSeenAt: now,
         firstConnectedAt: now,
+        bytesConsumed: 0,
+        estimatedTokens: 0,
       };
       this.data.connectedSites.unshift(site);
     }
@@ -834,6 +1078,14 @@ class GatewayStore {
     site.lastSeenAt = now;
     site.apiKeyId = params.apiKey.id;
     site.apiKeyName = params.apiKey.name;
+    site.lastClientIp = params.clientIp || site.lastClientIp;
+    site.lastPlatformLabel = params.platformLabel || site.lastPlatformLabel;
+    site.lastChannel = inferredChannel;
+    if (params.queryPreview) {
+      site.lastQueryPreview = params.queryPreview.slice(0, 180);
+    }
+    site.bytesConsumed = (site.bytesConsumed ?? 0) + reqBytes + resBytes;
+    site.estimatedTokens = (site.estimatedTokens ?? 0) + tokens;
 
     const cleanUserId = params.userId || 'anon-client';
     let user = this.data.activeUsers.find(
@@ -851,12 +1103,16 @@ class GatewayStore {
         connectionType: params.connectionType || 'http_api',
         connectedAt: now,
         lastSeenAt: now,
+        clientIp: params.clientIp,
+        platformLabel: params.platformLabel,
       };
       this.data.activeUsers.unshift(user);
     } else {
       user.currentAction = `${params.capability} (${params.endpoint})`;
       user.lastSeenAt = now;
       if (params.connectionType) user.connectionType = params.connectionType;
+      if (params.clientIp) user.clientIp = params.clientIp;
+      if (params.platformLabel) user.platformLabel = params.platformLabel;
     }
 
     const cutoff = Date.now() - 15 * 60 * 1000;
@@ -876,7 +1132,9 @@ class GatewayStore {
     const log: TelemetryLog = {
       id: `log_${crypto.randomUUID().slice(0, 8)}`,
       timestamp: now,
+      apiKeyId: params.apiKey.id,
       apiKeyName: params.apiKey.name,
+      apiKeyPreview: params.apiKey.keyPreview,
       projectName: cleanProjectName,
       siteUrl: cleanSiteUrl,
       userId: cleanUserId,
@@ -888,9 +1146,24 @@ class GatewayStore {
       latencyMs: params.latencyMs,
       statusCode: params.statusCode,
       message: params.message,
+      httpMethod: params.httpMethod || (params.connectionType === 'websocket' ? 'WS' : 'POST'),
+      clientIp: params.clientIp,
+      origin: params.origin,
+      referer: params.referer,
+      userAgent: params.userAgent,
+      platformLabel: params.platformLabel,
+      connectionChannel: inferredChannel,
+      customApiSlug: params.customApiSlug,
+      queryPreview: params.queryPreview?.slice(0, 280),
+      responsePreview: params.responsePreview?.slice(0, 360),
+      enginesQueried: params.enginesQueried,
+      requestBytes: reqBytes,
+      responseBytes: resBytes,
+      estimatedTokens: tokens,
+      mediaSummary: params.mediaSummary,
     };
     this.data.telemetryLogs.unshift(log);
-    this.data.telemetryLogs = this.data.telemetryLogs.slice(0, 200);
+    this.data.telemetryLogs = this.data.telemetryLogs.slice(0, 250);
 
     this.save();
     return { site, user, log };

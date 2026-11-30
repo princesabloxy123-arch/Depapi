@@ -574,7 +574,9 @@ export default function App() {
               {activeTab === 'overview' && (
                 <OverviewAndLiveConnections
                   dashboard={dashboard}
+                  adminToken={adminToken}
                   wsConnected={wsConnected}
+                  onRefresh={fetchDashboard}
                   onNavigate={(tab) => setActiveTab(tab as NavTab)}
                 />
               )}
