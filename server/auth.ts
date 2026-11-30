@@ -1,12 +1,120 @@
 import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import { gatewayStore } from './store.ts';
+import type { ApiKeyFunction, ApiKeyRecord } from '../src/types.ts';
 
 const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
 
-function getSessionSecret(): string {
+export function getSessionSecret(): string {
   const configured = process.env.SESSION_SECRET?.trim();
-  return configured && configured.length >= 16 ? configured : EPHEMERAL_SESSION_SECRET;
+  if (configured && configured.length >= 16) return configured;
+  const adminPass = process.env.ADMIN_ACCESS_PASSCODE?.trim();
+  if (adminPass && adminPass.length >= 4) {
+    return crypto.createHash('sha256').update(`hismiler-session:${adminPass}`).digest('hex');
+  }
+  return EPHEMERAL_SESSION_SECRET;
+}
+
+function getVaultEncryptionKey(): Buffer {
+  return crypto.createHash('sha256').update(`vault:${getSessionSecret()}`).digest();
+}
+
+export function encryptKeysVault(keys: ApiKeyRecord[]): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', getVaultEncryptionKey(), iv);
+  const json = JSON.stringify(keys);
+  const encrypted = Buffer.concat([cipher.update(json, 'utf-8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString('base64url')}.${tag.toString('base64url')}.${encrypted.toString('base64url')}`;
+}
+
+export function decryptKeysVault(vaultToken: string): ApiKeyRecord[] | null {
+  try {
+    const parts = vaultToken.split('.');
+    if (parts.length !== 3) return null;
+    const [ivB64, tagB64, dataB64] = parts;
+    const iv = Buffer.from(ivB64, 'base64url');
+    const tag = Buffer.from(tagB64, 'base64url');
+    const data = Buffer.from(dataB64, 'base64url');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', getVaultEncryptionKey(), iv);
+    decipher.setAuthTag(tag);
+    const decrypted = Buffer.concat([decipher.update(data), decipher.final()]).toString('utf-8');
+    const parsed = JSON.parse(decrypted);
+    return Array.isArray(parsed) ? (parsed as ApiKeyRecord[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function createSignedApiKey(meta: {
+  id: string;
+  name: string;
+  functions: ApiKeyFunction[];
+  targetProject: string;
+  targetSiteUrl: string;
+  rateLimitPerMin: number;
+}): string {
+  const compact = {
+    i: meta.id,
+    n: meta.name.slice(0, 48),
+    f: meta.functions,
+    p: meta.targetProject.slice(0, 48),
+    s: meta.targetSiteUrl.slice(0, 80),
+    r: meta.rateLimitPerMin,
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(compact), 'utf-8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(`apikey:${payloadB64}`)
+    .digest('base64url')
+    .slice(0, 22);
+  return `hmk_live_${payloadB64}.${sig}`;
+}
+
+export function verifySignedApiKey(secret: string): ApiKeyRecord | null {
+  if (!secret.startsWith('hmk_live_')) return null;
+  const body = secret.slice('hmk_live_'.length);
+  const parts = body.split('.');
+  if (parts.length !== 2) return null;
+  const [payloadB64, sig] = parts;
+  const expected = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(`apikey:${payloadB64}`)
+    .digest('base64url')
+    .slice(0, 22);
+
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+
+  try {
+    const compact = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf-8')) as {
+      i?: string;
+      n?: string;
+      f?: ApiKeyFunction[];
+      p?: string;
+      s?: string;
+      r?: number;
+    };
+    if (!compact.i || !compact.n) return null;
+    return {
+      id: compact.i,
+      name: compact.n,
+      key: secret,
+      keyPreview: `${secret.slice(0, 14)}...${secret.slice(-4)}`,
+      functions: Array.isArray(compact.f) ? compact.f : ['universal_realtime', 'omni_all'],
+      targetProject: compact.p || 'Projeto Conectado',
+      targetSiteUrl: compact.s || 'https://app-externo.local',
+      status: 'active',
+      isFixedStandard: false,
+      rateLimitPerMin: Number(compact.r) || 120,
+      requestCount: 0,
+      createdAt: new Date().toISOString(),
+      lastUsedAt: null,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export function hashPasscode(passcode: string, saltHex?: string): { hash: string; salt: string } {

@@ -154,6 +154,7 @@ export interface AdminDashboardState {
   activeUsers: ActiveUserSession[];
   telemetryLogs: TelemetryLog[];
   diagnostics: DiagnosticSnapshot;
+  encryptedVault?: string;
   fixedEndpoints: {
     baseUrl: string;
     unifiedGateway: string;

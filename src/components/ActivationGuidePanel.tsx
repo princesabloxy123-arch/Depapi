@@ -6,23 +6,26 @@ interface ActivationGuidePanelProps {
 }
 
 export const ActivationGuidePanel: React.FC<ActivationGuidePanelProps> = ({ dashboard }) => {
-  const fixedKey = dashboard.apiKeys.find((k) => k.isFixedStandard)?.key || 'SUA_CHAVE_HMK';
+  const fixedKey =
+    dashboard.apiKeys.find((k) => k.status === 'active')?.key ||
+    dashboard.apiKeys[0]?.key ||
+    'SUA_CHAVE_GERADA_NO_PAINEL';
 
   const steps = [
     {
       num: '01.',
       title: 'Desbloqueie e Gerencie o Acesso Administrativo',
-      body: 'O painel administrativo é protegido pela senha mestre definida no servidor (ou configurada no primeiro acesso). Somente após digitar a senha você consegue gerar novas chaves, liberar ou pausar APIs e enxergar os sites e usuários conectados em tempo real.',
+      body: 'O painel administrativo é protegido pela senha mestre definida no servidor (ou configurada no primeiro acesso). Somente após digitar a senha você consegue gerar novas chaves, ativar, pausar ou apagar APIs manualmente e enxergar os sites e usuários conectados em tempo real.',
     },
     {
       num: '02.',
-      title: 'Busca Universal em Tempo Real Já Ativa em Todas as Chaves',
-      body: 'Tanto as APIs já geradas quanto as novas APIs criadas no gerador já possuem o motor de Busca Universal em Tempo Real integrado, consultando simultaneamente Texto, Pesquisa Real, Foto, Vídeo, GPS Padrão Google e Áudio com saída amplificada para Alto-Falante.',
+      title: 'Gere Sua Chave Fixa na Tela e Controle Manualmente',
+      body: 'Na aba "Gerador & Chaves de API", crie quantas chaves quiser. Nenhuma chave automática é criada sem sua ordem — apenas as chaves que você gerar aparecem na tabela e ficam salvas no cofre criptografado para sobreviver a reinícios do servidor, com botões manuais para Ativar, Pausar ou Apagar.',
     },
     {
       num: '03.',
-      title: 'Conecte Seu Outro Site ou App Sem Ligar Direto no Gemini',
-      body: `Configure seu app externo para chamar ${dashboard.fixedEndpoints.universalRealtime} ou ${dashboard.fixedEndpoints.unifiedGateway} enviando o header "x-api-key: ${fixedKey}". Nunca coloque chaves do Google Gemini no frontend do seu app cliente: a nossa plataforma central faz a ponte segura com 22+ motores de backup.`,
+      title: 'Variáveis para Cadastrar na Vercel (API_KEY, API_URL e API_MODEL)',
+      body: `No projeto externo na Vercel, cadastre API_KEY="${fixedKey}", API_URL="${dashboard.fixedEndpoints.universalRealtime}" (ou "${dashboard.fixedEndpoints.unifiedGateway}") e API_MODEL="gemini-4-hydrogen" (ou "universal-realtime" / "AUD-0001"). Para fixar suas chaves também entre navegadores diferentes no projeto deste Gateway na Vercel, copie REGISTERED_API_KEYS na aba "Gerador & Chaves de API".`,
     },
     {
       num: '04.',
@@ -44,7 +47,7 @@ export const ActivationGuidePanel: React.FC<ActivationGuidePanelProps> = ({ dash
         </h2>
         <p className="text-sm text-slate-600 mt-1 leading-relaxed">
           Siga o roteiro abaixo para colocar a API Universal em funcionamento exato em qualquer
-          site, aplicativo mobile ou sistema externo em menos de dois minutos.
+          site, aplicativo mobile ou projeto na Vercel em menos de dois minutos.
         </p>
 
         <div className="mt-6 divide-y divide-slate-100">

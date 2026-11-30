@@ -56,7 +56,9 @@ export default function App() {
   const [wsConnected, setWsConnected] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
+  const VAULT_STORAGE_KEY = 'hismiler_keys_vault_v1';
   const wsRef = useRef<WebSocket | null>(null);
+  const hasTriedVaultRestoreRef = useRef(false);
 
   const checkAuthStatus = useCallback(async () => {
     try {
@@ -79,6 +81,16 @@ export default function App() {
     void checkAuthStatus();
   }, [checkAuthStatus]);
 
+  const syncVault = useCallback((nextDashboard: AdminDashboardState) => {
+    if (typeof nextDashboard.encryptedVault === 'string') {
+      try {
+        localStorage.setItem(VAULT_STORAGE_KEY, nextDashboard.encryptedVault);
+      } catch {
+        // Ignore storage quota errors
+      }
+    }
+  }, []);
+
   const fetchDashboard = useCallback(async () => {
     if (!adminToken) return;
     try {
@@ -86,6 +98,7 @@ export default function App() {
         headers: { Authorization: `Bearer ${adminToken}` },
       });
       if (res.status === 401) {
+        hasTriedVaultRestoreRef.current = false;
         setAdminToken(null);
         setDashboard(null);
         return;
@@ -95,12 +108,48 @@ export default function App() {
         return;
       }
       const data = (await res.json()) as AdminDashboardState;
+
+      if (!hasTriedVaultRestoreRef.current) {
+        hasTriedVaultRestoreRef.current = true;
+        let savedVault: string | null = null;
+        try {
+          savedVault = localStorage.getItem(VAULT_STORAGE_KEY);
+        } catch {
+          savedVault = null;
+        }
+        if (data.apiKeys.length === 0 && savedVault) {
+          try {
+            const restoreRes = await fetch('/api/admin/keys/restore-vault', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${adminToken}`,
+              },
+              body: JSON.stringify({ encryptedVault: savedVault }),
+            });
+            if (restoreRes.ok) {
+              const restored = (await restoreRes.json()) as {
+                restoredCount: number;
+                dashboard: AdminDashboardState;
+              };
+              setDashboard(restored.dashboard);
+              syncVault(restored.dashboard);
+              setLoadError(null);
+              return;
+            }
+          } catch {
+            // Continue with current dashboard state if restore fails
+          }
+        }
+      }
+
       setDashboard(data);
+      syncVault(data);
       setLoadError(null);
     } catch {
       setLoadError('Erro de conexão ao consultar o servidor.');
     }
-  }, [adminToken]);
+  }, [adminToken, syncVault]);
 
   useEffect(() => {
     if (!adminToken) return;
@@ -141,7 +190,11 @@ export default function App() {
             payload?: AdminDashboardState | { dashboard?: AdminDashboardState };
           };
           if (msg.type === 'dashboard:sync' && msg.payload) {
-            setDashboard(msg.payload as AdminDashboardState);
+            const nextDash = msg.payload as AdminDashboardState;
+            setDashboard(nextDash);
+            if (hasTriedVaultRestoreRef.current) {
+              syncVault(nextDash);
+            }
           } else if (
             msg.type === 'telemetry:event' &&
             msg.payload &&
@@ -149,6 +202,9 @@ export default function App() {
             msg.payload.dashboard
           ) {
             setDashboard(msg.payload.dashboard);
+            if (hasTriedVaultRestoreRef.current) {
+              syncVault(msg.payload.dashboard);
+            }
           }
         } catch {
           // Ignore malformed frame
@@ -183,13 +239,14 @@ export default function App() {
         wsRef.current = null;
       }
     };
-  }, [adminToken, fetchDashboard]);
+  }, [adminToken, fetchDashboard, syncVault]);
 
   const handleLockPanel = () => {
     if (wsRef.current) {
       wsRef.current.close();
       wsRef.current = null;
     }
+    hasTriedVaultRestoreRef.current = false;
     setWsConnected(false);
     setAdminToken(null);
     setDashboard(null);

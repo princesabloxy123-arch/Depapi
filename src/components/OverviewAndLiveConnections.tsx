@@ -431,7 +431,7 @@ export const OverviewAndLiveConnections: React.FC<OverviewAndLiveConnectionsProp
               Nenhuma plataforma externa conectada ainda
             </p>
             <p className="text-xs text-slate-500 mb-4 max-w-md mx-auto">
-              Use o verificador acima ou copie a API Padrão Fixa para conectar um site externo. Assim
+              Use o verificador acima ou gere sua primeira chave na aba &quot;Gerador &amp; Chaves de API&quot; para conectar um site externo. Assim
               que a primeira requisição chegar, o projeto e o site aparecerão aqui em tempo real.
             </p>
             <button

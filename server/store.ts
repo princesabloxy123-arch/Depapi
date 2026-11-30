@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createSignedApiKey, verifySignedApiKey } from './auth.ts';
 import type {
   ActiveUserSession,
   ApiKeyFunction,
@@ -15,6 +16,7 @@ export interface PersistentStoreData {
   adminPasscodeHash: string | null;
   adminPasscodeSalt: string | null;
   apiKeys: ApiKeyRecord[];
+  revokedKeyIds: string[];
   optimizer: OptimizerConfig;
   providers: FreeAiProvider[];
   connectedSites: ConnectedSiteSession[];
@@ -431,6 +433,7 @@ function createDefaultStore(): PersistentStoreData {
     adminPasscodeHash: null,
     adminPasscodeSalt: null,
     apiKeys: [],
+    revokedKeyIds: [],
     optimizer: {
       smartCacheEnabled: true,
       autoFailoverQuotaShield: true,
@@ -453,12 +456,109 @@ function createDefaultStore(): PersistentStoreData {
   };
 }
 
+function loadEnvRegisteredKeys(): ApiKeyRecord[] {
+  const results: ApiKeyRecord[] = [];
+  const rawJson = process.env.REGISTERED_API_KEYS?.trim();
+  if (rawJson) {
+    try {
+      const parsed = JSON.parse(rawJson) as Array<Partial<ApiKeyRecord> | string>;
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (typeof item === 'string' && item.trim()) {
+            const signed = verifySignedApiKey(item.trim());
+            if (signed) {
+              results.push(signed);
+            } else {
+              results.push({
+                id: `env_${crypto.createHash('sha256').update(item).digest('hex').slice(0, 8)}`,
+                name: 'API Fixa (Variável Vercel)',
+                key: item.trim(),
+                keyPreview: `${item.trim().slice(0, 12)}...${item.trim().slice(-4)}`,
+                functions: [...ALL_KEY_FUNCTIONS],
+                targetProject: 'Projeto Vercel',
+                targetSiteUrl: process.env.API_URL?.trim() || 'https://vercel.app',
+                status: 'active',
+                isFixedStandard: false,
+                rateLimitPerMin: 300,
+                requestCount: 0,
+                createdAt: new Date().toISOString(),
+                lastUsedAt: null,
+              });
+            }
+          } else if (item && typeof item === 'object' && typeof item.key === 'string') {
+            results.push({
+              id: item.id || `env_${crypto.randomUUID().slice(0, 8)}`,
+              name: item.name || 'API Salva na Vercel',
+              key: item.key,
+              keyPreview: item.keyPreview || `${item.key.slice(0, 12)}...${item.key.slice(-4)}`,
+              functions: Array.isArray(item.functions) ? item.functions : [...ALL_KEY_FUNCTIONS],
+              targetProject: item.targetProject || 'Projeto Vercel',
+              targetSiteUrl: item.targetSiteUrl || 'https://vercel.app',
+              status: item.status || 'active',
+              isFixedStandard: false,
+              rateLimitPerMin: Number(item.rateLimitPerMin) || 120,
+              requestCount: Number(item.requestCount) || 0,
+              createdAt: item.createdAt || new Date().toISOString(),
+              lastUsedAt: item.lastUsedAt || null,
+            });
+          }
+        }
+      }
+    } catch {
+      // Also allow comma-separated secrets in REGISTERED_API_KEYS
+      for (const secret of rawJson.split(',').map((s) => s.trim()).filter(Boolean)) {
+        const signed = verifySignedApiKey(secret);
+        results.push(
+          signed || {
+            id: `env_${crypto.createHash('sha256').update(secret).digest('hex').slice(0, 8)}`,
+            name: 'API Vercel Env',
+            key: secret,
+            keyPreview: `${secret.slice(0, 12)}...${secret.slice(-4)}`,
+            functions: [...ALL_KEY_FUNCTIONS],
+            targetProject: 'Projeto Vercel',
+            targetSiteUrl: 'https://vercel.app',
+            status: 'active',
+            isFixedStandard: false,
+            rateLimitPerMin: 300,
+            requestCount: 0,
+            createdAt: new Date().toISOString(),
+            lastUsedAt: null,
+          }
+        );
+      }
+    }
+  }
+
+  const singleEnvKey = process.env.API_KEY?.trim();
+  if (singleEnvKey && !results.some((r) => r.key === singleEnvKey)) {
+    const signed = verifySignedApiKey(singleEnvKey);
+    results.push(
+      signed || {
+        id: `env_single_${crypto.createHash('sha256').update(singleEnvKey).digest('hex').slice(0, 8)}`,
+        name: 'API_KEY (Vercel)',
+        key: singleEnvKey,
+        keyPreview: `${singleEnvKey.slice(0, 12)}...${singleEnvKey.slice(-4)}`,
+        functions: [...ALL_KEY_FUNCTIONS],
+        targetProject: 'Aplicação Vercel',
+        targetSiteUrl: process.env.API_URL?.trim() || 'https://vercel.app',
+        status: 'active',
+        isFixedStandard: false,
+        rateLimitPerMin: 300,
+        requestCount: 0,
+        createdAt: new Date().toISOString(),
+        lastUsedAt: null,
+      }
+    );
+  }
+  return results;
+}
+
 class GatewayStore {
   private data: PersistentStoreData;
 
   constructor() {
     this.data = this.loadFromDisk();
-    this.upgradeExistingStructures();
+    this.hydrateEnvAndUpgrade();
   }
 
   private loadFromDisk(): PersistentStoreData {
@@ -473,13 +573,19 @@ class GatewayStore {
           return found ? { ...def, ...found } : def;
         });
 
+        // Remove old auto-seeded fixed key so only user-generated keys remain
+        const userKeys = Array.isArray(parsed.apiKeys)
+          ? parsed.apiKeys.filter((k) => !k.isFixedStandard)
+          : [];
+
         return {
           ...defaults,
           ...parsed,
           optimizer: { ...defaults.optimizer, ...(parsed.optimizer ?? {}) },
           metrics: { ...defaults.metrics, ...(parsed.metrics ?? {}) },
           providers: mergedProviders,
-          apiKeys: Array.isArray(parsed.apiKeys) ? parsed.apiKeys : [],
+          apiKeys: userKeys,
+          revokedKeyIds: Array.isArray(parsed.revokedKeyIds) ? parsed.revokedKeyIds : [],
           connectedSites: Array.isArray(parsed.connectedSites) ? parsed.connectedSites : [],
           activeUsers: Array.isArray(parsed.activeUsers) ? parsed.activeUsers : [],
           telemetryLogs: Array.isArray(parsed.telemetryLogs) ? parsed.telemetryLogs : [],
@@ -491,22 +597,26 @@ class GatewayStore {
     return createDefaultStore();
   }
 
-  // Garante que todas as chaves já geradas e a chave padrão recebam Busca Universal em Tempo Real
-  private upgradeExistingStructures(): void {
+  private hydrateEnvAndUpgrade(): void {
     let changed = false;
+
+    // Merge keys from Vercel env vars if configured
+    for (const envKey of loadEnvRegisteredKeys()) {
+      if (this.data.revokedKeyIds.includes(envKey.id)) continue;
+      if (!this.data.apiKeys.some((k) => k.key === envKey.key)) {
+        this.data.apiKeys.push(envKey);
+        changed = true;
+      }
+    }
+
+    // Ensure all generated keys include universal_realtime
     for (const k of this.data.apiKeys) {
-      if (k.isFixedStandard) {
-        for (const fn of ALL_KEY_FUNCTIONS) {
-          if (!k.functions.includes(fn)) {
-            k.functions.push(fn);
-            changed = true;
-          }
-        }
-      } else if (!k.functions.includes('universal_realtime')) {
+      if (!k.functions.includes('universal_realtime')) {
         k.functions.push('universal_realtime');
         changed = true;
       }
     }
+
     if (changed) {
       this.save();
     }
@@ -529,39 +639,26 @@ class GatewayStore {
     return this.data;
   }
 
-  public ensureStandardFixedApiKey(): ApiKeyRecord {
-    const existing = this.data.apiKeys.find((k) => k.isFixedStandard);
-    if (existing) {
-      let updated = false;
-      for (const fn of ALL_KEY_FUNCTIONS) {
-        if (!existing.functions.includes(fn)) {
-          existing.functions.push(fn);
-          updated = true;
-        }
+  public restoreVaultKeys(vaultKeys: ApiKeyRecord[]): number {
+    let restoredCount = 0;
+    for (const item of vaultKeys) {
+      if (!item || typeof item.key !== 'string' || item.isFixedStandard) continue;
+      if (this.data.revokedKeyIds.includes(item.id)) continue;
+      if (!this.data.apiKeys.some((k) => k.id === item.id || k.key === item.key)) {
+        this.data.apiKeys.push({
+          ...item,
+          isFixedStandard: false,
+          functions: item.functions.includes('universal_realtime')
+            ? item.functions
+            : [...item.functions, 'universal_realtime'],
+        });
+        restoredCount += 1;
       }
-      if (updated) this.save();
-      return existing;
     }
-
-    const rawSecret = `hmk_std_${crypto.randomBytes(18).toString('hex')}`;
-    const record: ApiKeyRecord = {
-      id: `key_${crypto.randomUUID().slice(0, 8)}`,
-      name: 'API Padrão Fixa da Plataforma',
-      key: rawSecret,
-      keyPreview: `${rawSecret.slice(0, 12)}...${rawSecret.slice(-4)}`,
-      functions: [...ALL_KEY_FUNCTIONS],
-      targetProject: 'Todas as Plataformas Conectadas (Padrão)',
-      targetSiteUrl: 'https://plataforma-global.conectada',
-      status: 'active',
-      isFixedStandard: true,
-      rateLimitPerMin: 300,
-      requestCount: 0,
-      createdAt: new Date().toISOString(),
-      lastUsedAt: null,
-    };
-    this.data.apiKeys.unshift(record);
-    this.save();
-    return record;
+    if (restoredCount > 0) {
+      this.save();
+    }
+    return restoredCount;
   }
 
   public createApiKey(input: {
@@ -576,18 +673,31 @@ class GatewayStore {
       baseFns.push('universal_realtime');
     }
 
-    const rawSecret = `hmk_live_${crypto.randomBytes(18).toString('hex')}`;
-    const record: ApiKeyRecord = {
-      id: `key_${crypto.randomUUID().slice(0, 8)}`,
+    const id = `key_${crypto.randomUUID().slice(0, 8)}`;
+    const rateLimitPerMin = Math.min(2000, Math.max(10, Number(input.rateLimitPerMin) || 120));
+    const targetProject = input.targetProject.trim() || 'Projeto Externo';
+    const targetSiteUrl = input.targetSiteUrl.trim() || 'https://app-externo.local';
+
+    const signedSecret = createSignedApiKey({
+      id,
       name: input.name.trim(),
-      key: rawSecret,
-      keyPreview: `${rawSecret.slice(0, 12)}...${rawSecret.slice(-4)}`,
       functions: baseFns,
-      targetProject: input.targetProject.trim() || 'Projeto Externo',
-      targetSiteUrl: input.targetSiteUrl.trim() || 'https://app-externo.local',
+      targetProject,
+      targetSiteUrl,
+      rateLimitPerMin,
+    });
+
+    const record: ApiKeyRecord = {
+      id,
+      name: input.name.trim(),
+      key: signedSecret,
+      keyPreview: `${signedSecret.slice(0, 14)}...${signedSecret.slice(-4)}`,
+      functions: baseFns,
+      targetProject,
+      targetSiteUrl,
       status: 'active',
       isFixedStandard: false,
-      rateLimitPerMin: Math.min(2000, Math.max(10, Number(input.rateLimitPerMin) || 120)),
+      rateLimitPerMin,
       requestCount: 0,
       createdAt: new Date().toISOString(),
       lastUsedAt: null,
@@ -597,8 +707,29 @@ class GatewayStore {
     return record;
   }
 
+  public deleteApiKey(id: string): boolean {
+    const idx = this.data.apiKeys.findIndex((k) => k.id === id);
+    if (idx === -1) return false;
+    this.data.apiKeys.splice(idx, 1);
+    if (!this.data.revokedKeyIds.includes(id)) {
+      this.data.revokedKeyIds.push(id);
+    }
+    this.save();
+    return true;
+  }
+
   public findKeyBySecret(secret: string): ApiKeyRecord | undefined {
-    return this.data.apiKeys.find((k) => k.key === secret);
+    const existing = this.data.apiKeys.find((k) => k.key === secret);
+    if (existing) return existing;
+
+    // Cold-start fallback: reconstruct signed self-contained API key if valid and not deleted
+    const reconstructed = verifySignedApiKey(secret);
+    if (reconstructed && !this.data.revokedKeyIds.includes(reconstructed.id)) {
+      this.data.apiKeys.unshift(reconstructed);
+      this.save();
+      return reconstructed;
+    }
+    return undefined;
   }
 
   public recordConnectionActivity(params: {

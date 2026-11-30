@@ -15,6 +15,8 @@ import {
 } from './ai-router.ts';
 import { queryAudioStructures } from './audio-structures.ts';
 import {
+  decryptKeysVault,
+  encryptKeysVault,
   hashPasscode,
   isAdminConfigured,
   requireAdminAuth,
@@ -122,6 +124,7 @@ export function buildDashboardState(req?: Request, hooks?: GatewayAppHooks): Adm
     activeUsers: state.activeUsers,
     telemetryLogs: state.telemetryLogs,
     diagnostics: buildDiagnosticSnapshot(hooks),
+    encryptedVault: encryptKeysVault(state.apiKeys),
     fixedEndpoints: {
       baseUrl,
       unifiedGateway: `${baseUrl}/api/v1/gateway`,
@@ -288,14 +291,13 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
     const state = gatewayStore.getState();
     state.adminPasscodeHash = hash;
     state.adminPasscodeSalt = salt;
-    gatewayStore.ensureStandardFixedApiKey();
     gatewayStore.save();
 
     const token = signAdminToken('admin');
     res.json({
       token,
       configured: true,
-      message: 'Senha mestre definida e API Padrão Fixa liberada.',
+      message: 'Senha mestre definida. Gere e controle suas chaves de API no painel.',
     });
   });
 
@@ -330,15 +332,34 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
       return;
     }
 
-    gatewayStore.ensureStandardFixedApiKey();
     const token = signAdminToken('admin');
     res.json({ token, message: 'Acesso administrativo liberado.' });
   });
 
   // PROTECTED ADMIN CONTROL ROUTES
   app.get('/api/admin/dashboard', requireAdminAuth, (req, res) => {
-    gatewayStore.ensureStandardFixedApiKey();
     res.json(buildDashboardState(req, hooks));
+  });
+
+  app.post('/api/admin/keys/restore-vault', requireAdminAuth, (req, res) => {
+    const vaultToken =
+      typeof req.body?.encryptedVault === 'string' ? req.body.encryptedVault.trim() : '';
+    if (!vaultToken) {
+      res.status(400).json({ error: 'VAULT_REQUIRED', message: 'Cofre criptografado ausente.' });
+      return;
+    }
+    const decodedKeys = decryptKeysVault(vaultToken);
+    if (!decodedKeys) {
+      res.status(400).json({
+        error: 'INVALID_VAULT',
+        message: 'Não foi possível validar o cofre local com a chave de sessão atual.',
+      });
+      return;
+    }
+    const restoredCount = gatewayStore.restoreVaultKeys(decodedKeys);
+    const dashboard = buildDashboardState(req, hooks);
+    broadcast({ type: 'dashboard:sync', payload: dashboard });
+    res.json({ restoredCount, dashboard });
   });
 
   app.post('/api/admin/keys', requireAdminAuth, (req, res) => {
@@ -367,8 +388,9 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
       rateLimitPerMin,
     });
 
-    broadcast({ type: 'dashboard:sync', payload: buildDashboardState(req, hooks) });
-    res.status(201).json({ key: created });
+    const dashboard = buildDashboardState(req, hooks);
+    broadcast({ type: 'dashboard:sync', payload: dashboard });
+    res.status(201).json({ key: created, encryptedVault: dashboard.encryptedVault });
   });
 
   app.patch('/api/admin/keys/:id', requireAdminAuth, (req, res) => {
@@ -399,28 +421,20 @@ export function createGatewayApp(hooks?: GatewayAppHooks): Express {
     }
 
     gatewayStore.save();
-    broadcast({ type: 'dashboard:sync', payload: buildDashboardState(req, hooks) });
-    res.json({ key });
+    const dashboard = buildDashboardState(req, hooks);
+    broadcast({ type: 'dashboard:sync', payload: dashboard });
+    res.json({ key, encryptedVault: dashboard.encryptedVault });
   });
 
   app.delete('/api/admin/keys/:id', requireAdminAuth, (req, res) => {
-    const state = gatewayStore.getState();
-    const idx = state.apiKeys.findIndex((k) => k.id === req.params.id);
-    if (idx === -1) {
+    const deleted = gatewayStore.deleteApiKey(req.params.id);
+    if (!deleted) {
       res.status(404).json({ error: 'NOT_FOUND', message: 'Chave não encontrada.' });
       return;
     }
-    if (state.apiKeys[idx].isFixedStandard) {
-      res.status(400).json({
-        error: 'CANNOT_DELETE_FIXED',
-        message: 'A API Padrão Fixa da Plataforma pode ser pausada/liberada, mas não excluída.',
-      });
-      return;
-    }
-    state.apiKeys.splice(idx, 1);
-    gatewayStore.save();
-    broadcast({ type: 'dashboard:sync', payload: buildDashboardState(req, hooks) });
-    res.json({ deleted: true });
+    const dashboard = buildDashboardState(req, hooks);
+    broadcast({ type: 'dashboard:sync', payload: dashboard });
+    res.json({ deleted: true, encryptedVault: dashboard.encryptedVault });
   });
 
   app.patch('/api/admin/optimizer', requireAdminAuth, (req, res) => {
