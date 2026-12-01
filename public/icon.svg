@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0f172a" />
+      <stop offset="100%" stop-color="#1e293b" />
+    </linearGradient>
+    <linearGradient id="accent" x1="120" y1="120" x2="392" y2="392" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#2563eb" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)" />
+  <rect x="40" y="40" width="432" height="432" rx="88" stroke="#334155" stroke-width="4" />
+  <!-- Mesh network nodes & H monogram -->
+  <path d="M164 148V364M348 148V364M164 256H348" stroke="url(#accent)" stroke-width="38" stroke-linecap="round" stroke-linejoin="round" />
+  <circle cx="164" cy="148" r="24" fill="#38bdf8" />
+  <circle cx="348" cy="148" r="24" fill="#38bdf8" />
+  <circle cx="256" cy="256" r="26" fill="#f8fafc" stroke="#2563eb" stroke-width="10" />
+  <circle cx="164" cy="364" r="24" fill="#2563eb" />
+  <circle cx="348" cy="364" r="24" fill="#2563eb" />
+</svg>

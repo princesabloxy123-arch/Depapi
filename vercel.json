@@ -1,4 +1,20 @@
 {
+  "headers": [
+    {
+      "source": "/manifest.webmanifest",
+      "headers": [
+        { "key": "Content-Type", "value": "application/manifest+json; charset=utf-8" },
+        { "key": "Access-Control-Allow-Origin", "value": "*" }
+      ]
+    },
+    {
+      "source": "/sw.js",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" },
+        { "key": "Service-Worker-Allowed", "value": "/" }
+      ]
+    }
+  ],
   "rewrites": [
     {
       "source": "/api",
@@ -17,7 +33,7 @@
       "destination": "/api/index"
     },
     {
-      "source": "/((?!api(?:/|$)|v1(?:/|$)).*)",
+      "source": "/((?!api(?:/|$)|v1(?:/|$)|assets/|manifest\\.webmanifest|sw\\.js|workbox-.*|.*\\.(?:png|jpg|jpeg|svg|ico|webp|js|css|json|webmanifest)$).*)",
       "destination": "/index.html"
     }
   ]

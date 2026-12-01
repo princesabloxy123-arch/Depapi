@@ -20,6 +20,7 @@ import { DiagnosticsOptimizerPanel } from './components/DiagnosticsOptimizerPane
 import { FreeAiBackupCatalog } from './components/FreeAiBackupCatalog.tsx';
 import { OverviewAndLiveConnections } from './components/OverviewAndLiveConnections.tsx';
 import { PlaygroundPanel } from './components/PlaygroundPanel.tsx';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton.tsx';
 import type { AdminDashboardState, ApiKeyRecord } from './types.ts';
 import { decryptLocalKeysVault, encryptLocalKeysVault } from './utils/vaultCrypto.ts';
 
@@ -515,11 +516,14 @@ export default function App() {
 
   if (!adminToken) {
     return (
-      <AuthGate
-        mode={authStatus.mode}
-        source={authStatus.source}
-        onAuthenticated={handleAuthenticated}
-      />
+      <>
+        <AuthGate
+          mode={authStatus.mode}
+          source={authStatus.source}
+          onAuthenticated={handleAuthenticated}
+        />
+        <OfflineIndicator />
+      </>
     );
   }
 
@@ -559,7 +563,8 @@ export default function App() {
           })}
         </nav>
 
-        <div className="p-4 border-t border-slate-200">
+        <div className="p-4 border-t border-slate-200 space-y-2">
+          <PWAInstallButton />
           <button
             type="button"
             onClick={handleLockPanel}
@@ -612,7 +617,8 @@ export default function App() {
                 );
               })}
             </nav>
-            <div className="p-3 border-t border-slate-200">
+            <div className="p-3 border-t border-slate-200 space-y-2">
+              <PWAInstallButton />
               <button
                 type="button"
                 onClick={handleLockPanel}
@@ -719,6 +725,7 @@ export default function App() {
           )}
         </main>
       </div>
+      <OfflineIndicator />
     </div>
   );
 }
